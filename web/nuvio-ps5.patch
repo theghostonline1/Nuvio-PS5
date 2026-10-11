@@ -1,0 +1,3463 @@
+diff --git a/css/layout.css b/css/layout.css
+index e69de29..22817b6 100644
+--- a/css/layout.css
++++ b/css/layout.css
+@@ -0,0 +1,54 @@
++
++/* PS5 app: the native player is taking over - nothing of the web player shows. */
++#player.player-ps5-native-handoff {
++  background: #000 !important;
++}
++#player.player-ps5-native-handoff > * {
++  visibility: hidden !important;
++}
++
++/* PS5 browser: while the D-pad is in use the cursor plays no part (see
++   ps5Input.js), so it is hidden until the left stick moves it again. */
++html.ps5-dpad-mode,
++html.ps5-dpad-mode * {
++  cursor: none !important;
++}
++
++/* PS5: Settings > PlayStation 5 > Controller guide. */
++.settings-ps5-guide {
++  display: flex;
++  gap: 36px;
++  padding: 4px 0 12px;
++  text-align: left;
++}
++.settings-ps5-guide-group {
++  flex: 1 1 0;
++  min-width: 0;
++}
++.settings-ps5-guide-heading {
++  margin-bottom: 10px;
++  font-size: 15px;
++  font-weight: 600;
++  letter-spacing: 0.08em;
++  text-transform: uppercase;
++  opacity: 0.6;
++}
++.settings-ps5-guide-row {
++  display: flex;
++  gap: 16px;
++  padding: 7px 0;
++  font-size: 19px;
++  line-height: 1.3;
++}
++.settings-ps5-guide-button {
++  flex: 0 0 34%;
++  font-weight: 600;
++}
++.settings-ps5-guide-does {
++  flex: 1 1 auto;
++  opacity: 0.8;
++}
++.settings-dialog.settings-ps5-guide-dialog {
++  max-width: 58vw;
++  max-height: calc(100vh - 64px);
++}
+diff --git a/index.html b/index.html
+index cddc462..f4e4f4c 100644
+--- a/index.html
++++ b/index.html
+@@ -7,6 +7,7 @@
+       name="viewport"
+       content="width=device-width, initial-scale=1.0, maximum-scale=1.0, user-scalable=no"
+     />
++    <script src="ps5-boot.js"></script>
+     <script src="assets/runtime/legacy-features.js"></script>
+     <script>
+       (function configureTizenLaunch() {
+diff --git a/js/app.js b/js/app.js
+index a91a114..329190e 100644
+--- a/js/app.js
++++ b/js/app.js
+@@ -19,6 +19,7 @@ import { renderAddonRemotePage } from "./bootstrap/renderAddonRemotePage.js";
+ import { preloadStreamBadgeImages } from "./ui/screens/stream/streamScreen.js";
+ import { warmStreamingLibs } from "./runtime/loadStreamingLibs.js";
+ import { Platform } from "./platform/index.js";
++import { Ps5NativePlayer } from "./platform/ps5/ps5NativePlayer.js";
+ import { TizenCapabilities } from "./platform/tizen/tizenCapabilities.js";
+ import { PluginServiceClient } from "./platform/pluginServiceClient.js";
+ import { getTvRuntimePerformanceProfile } from "./platform/tvRuntimePerformance.js";
+@@ -94,6 +95,10 @@ async function checkForAppUpdateOnStartup() {
+     return;
+   }
+   updateCheckStarted = true;
++  if (Platform.isPS5()) {
++    // TV releases ship as Tizen/webOS packages; the PS5 build updates with its payload.
++    return;
++  }
+ 
+   try {
+     // Tizen can spend longer restoring the authenticated route because the
+@@ -236,7 +241,7 @@ async function shouldShowProfileSelection() {
+   return { show: profiles.length > 1 || activeProfileHasPin, pinStates };
+ }
+ 
+-async function enterWithLastProfile({ restoreWebOsRoute = false } = {}) {
++async function enterWithLastProfile({ restoreWebOsRoute = false, ps5NativeReturn = null } = {}) {
+   hasSelectedProfileThisSession = true;
+   const profiles = await ProfileManager.getProfiles();
+   const activeProfileId = ProfileManager.getActiveProfileId();
+@@ -271,6 +276,24 @@ async function enterWithLastProfile({ restoreWebOsRoute = false } = {}) {
+       : null;
+   const isHomeResumeRoute = resumeRoute?.route === "home";
+ 
++  if (ps5NativeReturn) {
++    // Back from the PS5 app's native player: the screens the viewer came
++    // through, then the player route itself, which saves the progress and
++    // carries on (back to Sources/Detail, next episode, or the error).
++    const savedStack = Array.isArray(ps5NativeReturn.context?.stack) ? ps5NativeReturn.context.stack : [];
++    Router.stack = savedStack.filter((entry) => entry && entry.route && Router.routes?.[entry.route]);
++    // The reopened page starts with an empty browser history, and Back walks
++    // that history: write one entry per restored screen, as the original
++    // navigation did, so Back leads through them to Home again.
++    const restoredHistory = mirrorPs5RouteHistory(Router.stack);
++    await Router.navigate(
++      "player",
++      { ...(ps5NativeReturn.context.playerParams || {}), ps5NativeReturn },
++      { replaceHistory: !restoredHistory, skipStackPush: true }
++    );
++    return;
++  }
++
+   if (experienceRoute !== "home") {
+     await Router.navigate(experienceRoute, {}, { replaceHistory: true, skipStackPush: true });
+   } else if (resumeRoute?.route && !isHomeResumeRoute) {
+@@ -286,8 +309,78 @@ async function enterWithLastProfile({ restoreWebOsRoute = false } = {}) {
+   }
+ }
+ 
++function mirrorPs5RouteHistory(stack) {
++  if (!stack.length || typeof window.history?.pushState !== "function") {
++    return false;
++  }
++  try {
++    stack.forEach((entry, index) => {
++      const state = {
++        route: entry.route,
++        params: entry.params || {},
++        previousRoute: index > 0 ? stack[index - 1].route : null
++      };
++      if (index === 0) {
++        window.history.replaceState(state, "");
++      } else {
++        window.history.pushState(state, "");
++      }
++    });
++    Router.historyInitialized = true;
++    return true;
++  } catch (_) {
++    return false;
++  }
++}
++
++// The PS5 app reopens the page with ?ps5return=1 after its native player
++// closes. Read once, then dropped from the URL so a later reload is a launch.
++function consumePs5ReturnMarker() {
++  try {
++    if (new URLSearchParams(window.location.search).get("ps5return") !== "1") return false;
++    window.history.replaceState(window.history.state, "", window.location.pathname);
++    return true;
++  } catch (_) {
++    return false;
++  }
++}
++
++// Back from the PS5 app's native player: into the same profile and screens,
++// signed in or as a guest. False on an ordinary launch.
++async function resumePs5NativeReturn() {
++  if (!Platform.isPS5()) {
++    return false;
++  }
++  const returningFromPlayer = consumePs5ReturnMarker();
++  let nativeReturn = await Ps5NativePlayer.takeReturn();
++  if (!nativeReturn && returningFromPlayer) {
++    await new Promise((resolve) => setTimeout(resolve, 600));
++    nativeReturn = await Ps5NativePlayer.takeReturn();
++  }
++  if (!nativeReturn && returningFromPlayer) {
++    // Back from the player without its saved screens: still the same
++    // viewer in the same profile, so never the profile picker.
++    await enterWithLastProfile();
++    return true;
++  }
++  if (nativeReturn) {
++    // The same viewing session: the profile chosen before playback.
++    const profileId = nativeReturn.context?.profileId;
++    const profiles = await ProfileManager.getProfiles();
++    if (profileId != null && profiles.some((profile) => String(profile.id) === String(profileId))) {
++      await ProfileManager.setActiveProfile(profileId);
++    }
++    await enterWithLastProfile({ ps5NativeReturn: nativeReturn });
++    return true;
++  }
++  return false;
++}
++
+ async function routeAfterAuthentication() {
+   loginTrace("authenticated route begin", { currentRoute: Router.getCurrent() || "" });
++  if (await resumePs5NativeReturn()) {
++    return;
++  }
+   const profileRoute = await shouldShowProfileSelection();
+   loginTrace("authenticated route profile decision", { show: profileRoute.show === true });
+   if (profileRoute.show) {
+@@ -519,6 +612,26 @@ function setupPluginServiceLifecycle() {
+   });
+ }
+ 
++// A guest (signed out, QR skipped) entering the app.
++function enterAsGuest() {
++  // Honor "remember last profile" for guests too: skip the picker and go
++  // straight in with the last profile (guests have no PIN).
++  if (ProfileManager.isRememberLastProfileEnabled() && ProfileManager.hasEverSelectedProfile()) {
++    enterWithLastProfile({ restoreWebOsRoute: true }).catch((error) => {
++      console.warn("Failed to enter with last profile", error);
++      ProfileManager.clearActiveProfile();
++      if (Router.getCurrent() !== "profileSelection") {
++        Router.navigate("profileSelection", {}, { replaceHistory: true, skipStackPush: true });
++      }
++    });
++    return;
++  }
++  ProfileManager.clearActiveProfile();
++  if (Router.getCurrent() !== "profileSelection") {
++    Router.navigate("profileSelection", {}, { replaceHistory: true, skipStackPush: true });
++  }
++}
++
+ async function bootstrapApp() {
+   markBootStage("Rendering application shell");
+   renderAppShell();
+@@ -580,37 +693,19 @@ async function bootstrapApp() {
+       if (isSignedOutRouteAllowed()) {
+         return;
+       }
+-      if (shouldBypassQr) {
+-        // Honor "remember last profile" for guests too: skip the picker and go
+-        // straight in with the last profile (guests have no PIN).
+-        if (
+-          ProfileManager.isRememberLastProfileEnabled() &&
+-          ProfileManager.hasEverSelectedProfile()
+-        ) {
+-          enterWithLastProfile({ restoreWebOsRoute: true }).catch((error) => {
+-            console.warn("Failed to enter with last profile", error);
+-            ProfileManager.clearActiveProfile();
+-            if (Router.getCurrent() !== "profileSelection") {
+-              Router.navigate(
+-                "profileSelection",
+-                {},
+-                { replaceHistory: true, skipStackPush: true }
+-              );
+-            }
++      if (shouldBypassQr && Platform.isPS5()) {
++        // A guest coming back from the PS5 native player resumes like a
++        // signed-in viewer does; otherwise the usual guest entry below.
++        resumePs5NativeReturn()
++          .then((resumed) => resumed || enterAsGuest())
++          .catch((error) => {
++            console.warn("PS5 native return failed", error);
++            enterAsGuest();
+           });
+-          return;
+-        }
+-        ProfileManager.clearActiveProfile();
+-        if (Router.getCurrent() !== "profileSelection") {
+-          Router.navigate(
+-            "profileSelection",
+-            {},
+-            {
+-              replaceHistory: true,
+-              skipStackPush: true
+-            }
+-          );
+-        }
++        return;
++      }
++      if (shouldBypassQr) {
++        enterAsGuest();
+         return;
+       }
+       const hasSeenQr = LocalStore.get("hasSeenAuthQrOnFirstLaunch");
+diff --git a/js/core/player/pluginPolicy.js b/js/core/player/pluginPolicy.js
+index 9b8fe81..9c10eb1 100644
+--- a/js/core/player/pluginPolicy.js
++++ b/js/core/player/pluginPolicy.js
+@@ -102,6 +102,19 @@ export function getPluginCapabilitySnapshot() {
+     });
+   }
+ 
++  if (Platform.isPS5()) {
++    return {
++      ...snapshotFields(platform, PLUGIN_QUOTAS.modern, {
++        appSupported: true,
++        normalAddonsSupported: true,
++        candidate: true,
++        reason: "Waiting for the nuvio-ps5 payload and QuickJS worker handshake"
++      }),
++      precheckPassed: true,
++      pluginServicePackaged: true
++    };
++  }
++
+   if (platform === "tizen") {
+     const capabilities = TizenCapabilities.get();
+     const tizenVersion = parseVersion(capabilities.tizenVersion);
+diff --git a/js/core/update/appUpdateService.js b/js/core/update/appUpdateService.js
+index db92e6a..f243c38 100644
+--- a/js/core/update/appUpdateService.js
++++ b/js/core/update/appUpdateService.js
+@@ -73,7 +73,8 @@ export function parseLatestRelease(release) {
+ export async function getLatestAppUpdate({
+   currentVersion,
+   fetchImpl = globalThis.fetch,
+-  timeoutMs = DEFAULT_TIMEOUT_MS
++  timeoutMs = DEFAULT_TIMEOUT_MS,
++  releaseUrl = LATEST_RELEASE_URL
+ } = {}) {
+   if (typeof fetchImpl !== "function") {
+     throw new Error("Fetch is unavailable");
+@@ -84,7 +85,7 @@ export async function getLatestAppUpdate({
+   let timeoutId = null;
+ 
+   try {
+-    const request = fetchImpl(LATEST_RELEASE_URL, {
++    const request = fetchImpl(releaseUrl, {
+       method: "GET",
+       headers: {
+         Accept: "application/vnd.github+json"
+diff --git a/js/data/repository/subtitleRepository.js b/js/data/repository/subtitleRepository.js
+index b8427a3..cdcac52 100644
+--- a/js/data/repository/subtitleRepository.js
++++ b/js/data/repository/subtitleRepository.js
+@@ -135,6 +135,45 @@ class SubtitleRepository {
+     return mergedResults;
+   }
+ 
++  // The URLs getSubtitles() would ask, without asking them: the PS5 app's
++  // native player fetches these itself while the stream opens, so the page can
++  // hand playback over at once. Uses the cached addon list and never waits more
++  // than two seconds for a canonical id.
++  async buildSubtitleRequests(type, id, videoId = null, options = {}) {
++    const normalizedType = this.canonicalSubtitleType(type);
++    const rawId = String(id || "").trim();
++    const normalizedId = this.normalizeIdForLookup(rawId);
++    let canonicalId = /^tt\d+$/i.test(normalizedId) ? normalizedId : "";
++    if (!canonicalId) {
++      const resolved = await this.withTimeout(this.resolveCanonicalId(normalizedType, options), 2000).catch(() => "");
++      canonicalId = typeof resolved === "string" ? resolved : "";
++    }
++    const idCandidates = this.uniqueNonEmpty([canonicalId, normalizedId, rawId]);
++    const addons = await addonRepository.getInstalledAddons({ cacheOnly: true });
++    const requests = [];
++    const seen = new Set();
++    (addons || [])
++      .filter((addon) =>
++        (addon.resources || []).some(
++          (resource) => this.isSubtitleResource(resource?.name) && this.supportsType(resource, normalizedType, normalizedId)
++        )
++      )
++      .forEach((addon) => {
++        const candidateIds = this.buildActualIdCandidates(normalizedType, idCandidates, videoId, {
++          ...options,
++          idPrefixes: addon?.idPrefixes
++        });
++        candidateIds.forEach((actualId) => {
++          const url = this.buildSubtitlesUrl(addon.baseUrl, normalizedType, actualId, options);
++          if (url && !seen.has(url)) {
++            seen.add(url);
++            requests.push({ url, addon: addon.displayName || addon.name || "" });
++          }
++        });
++      });
++    return requests;
++  }
++
+   async fetchSubtitlesFromAddon(addon, type, idCandidates = [], videoId, options = {}) {
+     const candidateIds = this.buildActualIdCandidates(type, idCandidates, videoId, {
+       ...options,
+diff --git a/js/i18n/index.js b/js/i18n/index.js
+index b95acda..9316168 100644
+--- a/js/i18n/index.js
++++ b/js/i18n/index.js
+@@ -380,6 +380,7 @@ const KEY_ALIASES = {
+   "auth.qr.continueWithoutAccount": "auth_qr_continue_without_account",
+   "auth.qr.configureServer": "auth_qr_configure_server",
+   "auth.qr.expired": "qr_login_expired",
++  "auth.qr.expires": "auth_qr_expires",
+   "auth.qr.leftDescriptionSignedIn": "auth_qr_connected",
+   "auth.qr.leftDescriptionSignedOut": "auth_qr_phone_hint",
+   "auth.qr.manualInstruction": "auth_qr_manual_instruction",
+diff --git a/js/platform/index.js b/js/platform/index.js
+index ac5c1e2..57586e5 100644
+--- a/js/platform/index.js
++++ b/js/platform/index.js
+@@ -1,11 +1,14 @@
+ import { browserAdapter } from "./adapters/browserAdapter.js";
+ import { webosAdapter } from "./adapters/webosAdapter.js";
+ import { tizenAdapter } from "./adapters/tizenAdapter.js";
++import { ps5Adapter } from "./adapters/ps5Adapter.js";
++import { isPs5UserAgent } from "./ps5/ps5Service.js";
+ 
+ const ADAPTERS = {
+   browser: browserAdapter,
+   webos: webosAdapter,
+-  tizen: tizenAdapter
++  tizen: tizenAdapter,
++  ps5: ps5Adapter
+ };
+ 
+ function parseWebOsMajorVersion() {
+@@ -57,6 +60,9 @@ function detectPlatformName() {
+   if (override && ADAPTERS[override]) {
+     return override;
+   }
++  if (isPs5UserAgent()) {
++    return "ps5";
++  }
+   const searchParams = String(globalThis.location?.search || "").toLowerCase();
+   if (searchParams.includes("wrapper=tizen")) {
+     return "tizen";
+@@ -121,6 +127,16 @@ export const Platform = {
+     return this.getName() === "browser";
+   },
+ 
++  isPS5() {
++    return getAdapter().isPs5 === true;
++  },
++
++  // Platforms driven by an on-screen pointer (LG Magic Remote, PS5 cursor):
++  // hovering focuses items and a click activates them.
++  usesPointerRemote() {
++    return this.isWebOS() || this.isPS5();
++  },
++
+   exitApp() {
+     if (globalThis.document && typeof globalThis.CustomEvent === "function") {
+       const beforeExitEvent = new CustomEvent("nuvio:beforeExitApp", {
+diff --git a/js/platform/pluginServiceClient.js b/js/platform/pluginServiceClient.js
+index 88b3ea1..ecd0153 100644
+--- a/js/platform/pluginServiceClient.js
++++ b/js/platform/pluginServiceClient.js
+@@ -1,6 +1,7 @@
+ import { Platform } from "./index.js";
+ import { TizenCapabilities } from "./tizen/tizenCapabilities.js";
+ import { TizenPluginService } from "./tizen/tizenPluginService.js";
++import { Ps5PluginService } from "./ps5/ps5PluginService.js";
+ import { WebOsPluginService } from "./webos/webosPluginService.js";
+ import {
+   normalizePluginHeaders,
+@@ -31,6 +32,7 @@ let lastHealthDiagnostic = "";
+ export const PLUGIN_PROTOCOL_VERSION = 1;
+ 
+ function serviceForPlatform() {
++  if (Platform.isPS5()) return Ps5PluginService;
+   if (Platform.isTizen()) return TizenPluginService;
+   if (Platform.isWebOS()) return WebOsPluginService;
+   return null;
+@@ -413,7 +415,7 @@ export const PluginServiceClient = {
+       if (!areTizenPluginsSupported()) {
+         throw new Error(TIZEN_PLUGIN_UNSUPPORTED_DETAIL);
+       }
+-      if (Platform.isBrowser()) {
++      if (Platform.isBrowser() && !Platform.isPS5()) {
+         if (globalThis.__NUVIO_ALLOW_BROWSER_PLUGIN_RUNTIME__ !== true)
+           throw new Error("Plugin execution is TV-only");
+         const result = await directBrowserFetch(request);
+diff --git a/js/ui/components/appUpdatePrompt.js b/js/ui/components/appUpdatePrompt.js
+index 45de036..80602a7 100644
+--- a/js/ui/components/appUpdatePrompt.js
++++ b/js/ui/components/appUpdatePrompt.js
+@@ -59,7 +59,7 @@ export function buildReleaseNotesContent(notes, documentRef = globalThis.documen
+   return container;
+ }
+ 
+-export function showAppUpdatePrompt(update, { documentRef = globalThis.document, onClose } = {}) {
++export function showAppUpdatePrompt(update, { documentRef = globalThis.document, onClose, subtitle = "" } = {}) {
+   if (!update || !documentRef?.body) {
+     return null;
+   }
+@@ -100,10 +100,12 @@ export function showAppUpdatePrompt(update, { documentRef = globalThis.document,
+ 
+   dialog = new NuvioDialog({
+     title: t("update_title", "App Update"),
+-    subtitle: t(
+-      "update_installer_required",
+-      "Use Nuvio TV Installer to update the app on your TV."
+-    ),
++    subtitle:
++      subtitle ||
++      t(
++        "update_installer_required",
++        "Use Nuvio TV Installer to update the app on your TV."
++      ),
+     widthVw: 52.1,
+     panelClassName: "app-update-dialog",
+     actionsClassName: "app-update-actions",
+diff --git a/js/ui/navigation/focusEngine.js b/js/ui/navigation/focusEngine.js
+index 465db26..236f975 100644
+--- a/js/ui/navigation/focusEngine.js
++++ b/js/ui/navigation/focusEngine.js
+@@ -59,7 +59,7 @@ export const FocusEngine = {
+     this.boundHandlePointerClick = this.handlePointerClick.bind(this);
+     document.addEventListener("keydown", this.boundHandleKey, true);
+     document.addEventListener("keyup", this.boundHandleKeyUp, true);
+-    if (Platform.isWebOS()) {
++    if (Platform.usesPointerRemote()) {
+       document.addEventListener("mousemove", this.boundHandlePointerMove, true);
+       document.addEventListener("pointermove", this.boundHandlePointerMove, true);
+       document.addEventListener("click", this.boundHandlePointerClick, true);
+@@ -189,6 +189,12 @@ export const FocusEngine = {
+       const startedAt = Number(this.activeKeyDownStartedAt.get(keyIdentity) || 0);
+       normalizedEvent.keyDownDurationMs = startedAt > 0 ? Math.max(0, Date.now() - startedAt) : 0;
+       this.activeKeyDownStartedAt.delete(keyIdentity);
++      // A platform may stand a button in for a long press it cannot deliver
++      // (PS5: OPTIONS for held OK) and say how long it counts as held.
++      const reportedHoldMs = Number(event?.nuvioHoldMs || 0);
++      if (reportedHoldMs > normalizedEvent.keyDownDurationMs) {
++        normalizedEvent.keyDownDurationMs = reportedHoldMs;
++      }
+     }
+ 
+     const currentScreen = Router.getCurrentScreen();
+@@ -272,7 +278,7 @@ export const FocusEngine = {
+   },
+ 
+   handlePointerMove(event) {
+-    if (!Platform.isWebOS()) {
++    if (!Platform.usesPointerRemote()) {
+       return;
+     }
+     this.pendingPointerMoveEvent = event;
+@@ -293,7 +299,7 @@ export const FocusEngine = {
+   },
+ 
+   processPointerMove(event) {
+-    if (!Platform.isWebOS()) {
++    if (!Platform.usesPointerRemote()) {
+       return;
+     }
+     const currentScreen = Router.getCurrentScreen();
+@@ -309,7 +315,7 @@ export const FocusEngine = {
+   },
+ 
+   handlePointerClick(event) {
+-    if (!Platform.isWebOS()) {
++    if (!Platform.usesPointerRemote()) {
+       return;
+     }
+     const target = this.getPointerFocusable(event);
+diff --git a/js/ui/screens/account/authQrSignInScreenMethods-01-mount.js b/js/ui/screens/account/authQrSignInScreenMethods-01-mount.js
+index 546a0eb..16009bf 100644
+--- a/js/ui/screens/account/authQrSignInScreenMethods-01-mount.js
++++ b/js/ui/screens/account/authQrSignInScreenMethods-01-mount.js
+@@ -94,15 +94,17 @@ export function createAuthQrSignInScreenMethods01() {
+                   <p id="qr-card-subtitle" class="qr-card-subtitle">${this.getCardSubtitle()}</p>
+                 </header>
+ 
+-                <p class="qr-login-instruction">
+-                  ${
+-                    this.isSignedIn
+-                      ? I18n.t("auth.qr.syncedData")
+-                      : this.useEmailLogin
+-                        ? I18n.t("auth.email.instruction")
+-                        : I18n.t("auth.qr.scanInstruction")
+-                  }
+-                </p>
++                ${(() => {
++                  const instruction = this.isSignedIn
++                    ? I18n.t("auth.qr.syncedData")
++                    : this.useEmailLogin
++                      ? I18n.t("auth.email.instruction")
++                      : I18n.t("auth.qr.scanInstruction");
++                  // Signed out, both lines resolve to the same string: show it once.
++                  return instruction === this.getCardSubtitle()
++                    ? ""
++                    : `<p class="qr-login-instruction">${instruction}</p>`;
++                })()}
+                 ${this.renderLoginContent()}
+                 ${!this.isSignedIn ? this.renderTermsAcknowledgement() : ""}
+                 <div class="qr-actions">${this.renderActions()}</div>
+diff --git a/js/ui/screens/account/authQrSignInScreenMethods-02-bind-controls.js b/js/ui/screens/account/authQrSignInScreenMethods-02-bind-controls.js
+index 08f5f40..31a9c3a 100644
+--- a/js/ui/screens/account/authQrSignInScreenMethods-02-bind-controls.js
++++ b/js/ui/screens/account/authQrSignInScreenMethods-02-bind-controls.js
+@@ -96,8 +96,19 @@ export function createAuthQrSignInScreenMethods02() {
+         if (!this.isMounted || this.isLeaving) return;
+         if (!result || !result.code) {
+           this.setStatus(this.toFriendlyQrError(QrLoginService.getLastError()));
++          // PS5: a clock that is far off breaks every secure connection, and
++          // with it sign-in (the page itself measured the offset at boot).
++          if (Math.abs(Number(globalThis.__NUVIO_PS5_CLOCK_OFFSET_MS__ || 0)) > 12 * 3600 * 1000) {
++            this.setStatus(
++              "The PS5's date and time are wrong, so it cannot reach the sign-in service. " +
++                "Set them in Settings > System > Date and Time, then refresh."
++            );
++          }
++          this.showQrUnavailable();
++          this.scheduleQrRetry();
+           return;
+         }
++        this.qrRetryCount = 0;
+         this.renderQr(result);
+         this.setStatus(I18n.t("auth.qr.scanAndSignIn"));
+         this.startPolling(result.code, result.deviceNonce, result.pollIntervalSeconds || 3);
+@@ -138,6 +149,28 @@ export function createAuthQrSignInScreenMethods02() {
+       });
+       this.startCountdown(expiresAt);
+     },
++    // No code (the sign-in service could not be reached, or refused): say so in
++    // the QR frame rather than leave it blank, and try again on a backoff.
++    showQrUnavailable() {
++      const qrContainer = this.container?.querySelector("#qr-container");
++      if (qrContainer) {
++        qrContainer.innerHTML = `<span class="qr-code-unavailable">${escapeHtml(I18n.t("auth.qr.unavailable"))}</span>`;
++      }
++    },
++    scheduleQrRetry() {
++      if (this.qrRetryTimer) {
++        clearTimeout(this.qrRetryTimer);
++      }
++      const attempt = Number(this.qrRetryCount || 0);
++      this.qrRetryCount = attempt + 1;
++      const delayMs = Math.min(30000, 4000 * 2 ** Math.min(attempt, 3));
++      this.qrRetryTimer = setTimeout(() => {
++        this.qrRetryTimer = null;
++        if (this.isMounted && !this.isLeaving && this.useQrLogin && !this.isSignedIn) {
++          void this.startQr();
++        }
++      }, delayMs);
++    },
+     clearQr() {
+       const qrContainer = this.container?.querySelector("#qr-container");
+       const manualText = this.container?.querySelector("#qr-manual-text");
+@@ -166,8 +199,11 @@ export function createAuthQrSignInScreenMethods02() {
+           });
+         }
+         if (remaining <= 0) {
++          // The server decides when a code has expired; polling carries on so an
++          // approval still lands if this device's clock is off.
+           this.setStatus(I18n.t("auth.qr.expired"));
+-          this.stopIntervals();
++          clearInterval(this.countdownTimer);
++          this.countdownTimer = null;
+         }
+       };
+       renderRemaining();
+diff --git a/js/ui/screens/account/authQrSignInScreenMethods-03-to-friendly-email-error.js b/js/ui/screens/account/authQrSignInScreenMethods-03-to-friendly-email-error.js
+index 08dfd02..63d8c75 100644
+--- a/js/ui/screens/account/authQrSignInScreenMethods-03-to-friendly-email-error.js
++++ b/js/ui/screens/account/authQrSignInScreenMethods-03-to-friendly-email-error.js
+@@ -2,7 +2,7 @@
+ import * as internals from "./authQrSignInScreen.js";
+ 
+ export function createAuthQrSignInScreenMethods03() {
+-  const { Router, LocalStore, ScreenUtils, AuthManager, I18n, Platform, GUEST_QR_BYPASS_KEY, focusNode } = internals;
++  const { Router, LocalStore, SessionStore, ScreenUtils, AuthManager, I18n, Platform, GUEST_QR_BYPASS_KEY, focusNode } = internals;
+ 
+   return {
+     toFriendlyEmailError(rawError) {
+@@ -194,6 +194,14 @@ export function createAuthQrSignInScreenMethods03() {
+         return;
+       }
+       if (keyCode === 27 || keyCode === 461) {
++        // PS5: Circle on the first-launch sign-in gate used to drop the user
++        // into a signed-out Home with no way back to the QR code. There is
++        // nowhere to go back to, so the gate holds; "Continue without
++        // account" is the deliberate way past it.
++        if (Platform.isPS5?.() && !this.onboardingMode && !this.hasBackDestination &&
++            !SessionStore.accessToken) {
++          return;
++        }
+         this.leaveAuthScreen();
+         return;
+       }
+@@ -238,6 +246,10 @@ export function createAuthQrSignInScreenMethods03() {
+         clearTimeout(this.pollTimer);
+         this.pollTimer = null;
+       }
++      if (this.qrRetryTimer) {
++        clearTimeout(this.qrRetryTimer);
++        this.qrRetryTimer = null;
++      }
+     },
+     stopIntervals() {
+       this.stopPollingOnly();
+diff --git a/js/ui/screens/player/playerScreenMethods-01-mount.js b/js/ui/screens/player/playerScreenMethods-01-mount.js
+index 8b5b37e..a81bfa2 100644
+--- a/js/ui/screens/player/playerScreenMethods-01-mount.js
++++ b/js/ui/screens/player/playerScreenMethods-01-mount.js
+@@ -1,5 +1,7 @@
+ /* global __NUVIO_APP_VERSION__ */
+ import * as internals from "./playerScreenContext.js";
++import { Platform } from "../../../platform/index.js";
++import { Ps5NativePlayer } from "../../../platform/ps5/ps5NativePlayer.js";
+ import { initializePlayerMountState } from "./playerMountStateInitialization.js";
+ 
+ export function createPlayerScreenMethods01() {
+@@ -39,6 +41,13 @@ export function createPlayerScreenMethods01() {
+       this.container = document.getElementById("player");
+       this.container.style.display = "block";
+       this.container.classList.toggle("player-platform-webos", Environment.isWebOS());
++      // PS5 app: the native player takes over (or this is the return trip from
++      // it), so the web player's own screen must not flash up first - plain
++      // black until the native player appears or the page moves on.
++      this.container.classList.toggle(
++        "player-ps5-native-handoff",
++        Platform.isPS5() && (Boolean(params?.ps5NativeReturn) || Ps5NativePlayer.available !== false)
++      );
+       const mountToken = Number(this.playerMountToken || 0) + 1;
+       this.playerMountToken = mountToken;
+       this.playerRouteActive = true;
+diff --git a/js/ui/screens/player/playerScreenMethods-18-start-player-controller-playback.js b/js/ui/screens/player/playerScreenMethods-18-start-player-controller-playback.js
+index 6ab3853..12948af 100644
+--- a/js/ui/screens/player/playerScreenMethods-18-start-player-controller-playback.js
++++ b/js/ui/screens/player/playerScreenMethods-18-start-player-controller-playback.js
+@@ -1,9 +1,19 @@
+ /* eslint-disable no-unused-vars */
+ import * as internals from "./playerScreenContext.js";
++import { Platform } from "../../../platform/index.js";
++import { Ps5NativePlayer, plainCopy } from "../../../platform/ps5/ps5NativePlayer.js";
++import { ProfileManager } from "../../../core/profile/profileManager.js";
+ 
+ export function createPlayerScreenMethods18() {
+   const {
+     PlayerController,
++    PlayerSettingsStore,
++    Router,
++    TrackingScrobbleService,
++    subtitleRepository,
++    episodeThumbnailUrl,
++    streamDirectPlaybackUrl,
++    SUBTITLE_VERTICAL_OFFSET_DEFAULT,
+     isExpiredStreamUrl,
+     LOADING_LOGO_FILL_TARGET_LERP,
+     LOADING_LOGO_FILL_IDLE_STEP,
+@@ -15,6 +25,11 @@ export function createPlayerScreenMethods18() {
+ 
+   return {
+     startPlayerControllerPlayback(url, context = {}, { mountToken = null, sourceCandidate = null } = {}) {
++      if (Platform.isPS5() && this.params?.ps5NativeReturn) {
++        // Nuvio reopened after the native player: finish that playback here
++        // (before any check on the stream url, which may have expired since).
++        return this.finishPs5NativePlayback(this.params.ps5NativeReturn);
++      }
+       const playbackUrl = String(url || "").trim();
+       if (!playbackUrl) {
+         this.showStartupError(t("player_error_no_stream_url", {}, "No stream URL provided"), {
+@@ -40,6 +55,36 @@ export function createPlayerScreenMethods18() {
+         ...(context && typeof context === "object" ? context : {}),
+         ...(Object.keys(requestHeaders).length ? { requestHeaders } : {})
+       };
++      // PS5: inside the Nuvio app, streams play on its native Nuvio Player
++      // (4K / HDR / Matroska / DTS). Without it - the plain PS5 browser - or if
++      // the hand-off fails, fall back to the browser's own playback.
++      if (Platform.isPS5() && Ps5NativePlayer.available !== false) {
++        const retry = () => {
++          this.container?.classList.remove("player-ps5-native-handoff");
++          return this.startPlayerControllerPlayback(url, context, { mountToken, sourceCandidate });
++        };
++        return Ps5NativePlayer.isAvailable().then(async (native) => {
++          if (!native) return retry();
++          const restore = this.pendingPlaybackRestore || {};
++          const startPosition =
++            Number(restore.timeSeconds) ||
++            (Number(restore.progressPercent) > 0 && Number(restore.durationSeconds) > 0
++              ? (Number(restore.progressPercent) / 100) * Number(restore.durationSeconds)
++              : 0);
++          let request;
++          try {
++            request = await this.buildPs5NativeRequest(playbackUrl, playbackContext, requestHeaders, startPosition, sourceCandidate);
++          } catch (error) {
++            console.warn("PS5 native request build failed", error);
++            request = { url: playbackUrl, headers: requestHeaders, startPosition, title: String(this.params?.playerTitle || "") };
++          }
++          if (!this.isActiveMountToken(mountToken)) return undefined;
++          return Ps5NativePlayer.play(request).catch(() => {
++            Ps5NativePlayer.available = false;
++            return retry();
++          });
++        });
++      }
+       PlayerController.setStartupPresentationAudioMuted?.(true);
+       return Promise.resolve(PlayerController.play(playbackUrl, playbackContext)).catch((error) => {
+         if (!this.isActiveMountToken(mountToken) || this.isExternalFrameMode()) {
+@@ -91,6 +136,328 @@ export function createPlayerScreenMethods18() {
+         });
+       });
+     },
++    // Everything the PS5 app's native player shows and needs, so its controls
++    // are Nuvio's: what is playing, the other sources, the episodes, the
++    // subtitle addons to ask, the viewer's settings and Nuvio's own wording,
++    // plus a context the page gets back when it reopens.
++    async buildPs5NativeRequest(playbackUrl, playbackContext, requestHeaders, startPosition, sourceCandidate) {
++      const p = this.params || {};
++      const settings = PlayerSettingsStore.get();
++      const style = settings.subtitleStyle || {};
++      const meta = (typeof this.buildPauseOverlayMeta === "function" && this.buildPauseOverlayMeta()) || {};
++      const current = sourceCandidate || this.getCurrentStreamCandidate?.() || null;
++      const headersOf = (stream) => {
++        try {
++          return this.getCurrentStreamRequestHeaders(stream) || {};
++        } catch (_) {
++          return {};
++        }
++      };
++
++      const sources = [];
++      let sourceIndex = 0;
++      (Array.isArray(this.streamCandidates) ? this.streamCandidates : []).forEach((stream) => {
++        if (sources.length >= 60) return;
++        const url = streamDirectPlaybackUrl(stream) || "";
++        if (!url || isExpiredStreamUrl(url)) return;
++        if (current && (stream === current || (stream.id && stream.id === current.id) || url === playbackUrl)) {
++          sourceIndex = sources.length;
++        }
++        sources.push({
++          id: String(stream.id || ""),
++          title: String(stream.title || stream.name || "").trim(),
++          description: String(stream.description || "").trim(),
++          addon: String(stream.addonName || stream.addon || "").trim(),
++          url,
++          headers: headersOf(stream)
++        });
++      });
++
++      const episodes = (Array.isArray(this.episodes) ? this.episodes : []).slice(0, 400).map((episode) => ({
++        season: Number(episode?.season ?? 0),
++        episode: Number(episode?.episode ?? 0),
++        title: String(episode?.title || episode?.name || "").trim(),
++        thumbnail: episodeThumbnailUrl(episode) || "",
++        videoId: String(episode?.id || ""),
++        overview: String(episode?.overview || episode?.description || "").trim(),
++        released: this.hasEpisodeAired?.(episode?.released) !== false,
++        releasedLabel: episode?.released ? String(episode.released).slice(0, 10) : ""
++      }));
++      const next = this.resolveNextEpisodeInfo?.() || null;
++      const nextEntry = next ? (this.episodes || []).find((e) => String(e?.id || "") === String(next.videoId || "")) : null;
++
++      let subtitleRequests = [];
++      try {
++        const lookup = this.buildSubtitleLookupContext();
++        if (lookup?.id && lookup?.type) {
++          subtitleRequests = await subtitleRepository.buildSubtitleRequests(lookup.type, lookup.id, lookup.videoId || null, {
++            season: lookup.season,
++            episode: lookup.episode,
++            title: lookup.title,
++            year: lookup.year,
++            videoHash: lookup.videoHash || null,
++            videoSize: lookup.videoSize || null,
++            filename: lookup.filename || null
++          });
++        }
++      } catch (error) {
++        console.warn("PS5 native subtitle lookup failed", error);
++      }
++      let sidecar = [];
++      try {
++        sidecar = (this.collectStreamSidecarSubtitles?.() || [])
++          .filter((sub) => sub?.url)
++          .map((sub) => ({ url: sub.url, lang: sub.lang || "", label: sub.addonName || "", headers: sub.headers || {} }));
++      } catch (_) {
++        sidecar = [];
++      }
++
++      const languageOf = (value) => {
++        const v = String(value || "").trim();
++        if (!v || v === "off" || v === "none" || v === "original") return "";
++        if (v === "system") return String(globalThis.navigator?.language || "").split("-")[0];
++        return v;
++      };
++      const background = String(style.backgroundColor || "#00000000");
++      const backgroundAlpha = /^#[0-9a-f]{8}$/i.test(background) ? parseInt(background.slice(7, 9), 16) / 255 : 0;
++      let clock24h = true;
++      try {
++        const cycle = new Intl.DateTimeFormat(undefined, { hour: "numeric" }).resolvedOptions().hourCycle;
++        clock24h = !cycle || cycle === "h23" || cycle === "h24";
++      } catch (_) {
++        clock24h = true;
++      }
++
++      const progressContext = {
++        itemId: playbackContext?.itemId || p.itemId || null,
++        itemType: playbackContext?.itemType || p.itemType || "movie",
++        imdbId: playbackContext?.imdbId || p.imdbId || null,
++        tmdbId: playbackContext?.tmdbId || p.tmdbId || null,
++        traktId: playbackContext?.traktId || p.traktId || null,
++        videoId: playbackContext?.videoId || p.videoId || null,
++        season: Number.isFinite(Number(p.season)) && p.season != null ? Number(p.season) : null,
++        episode: Number.isFinite(Number(p.episode)) && p.episode != null ? Number(p.episode) : null,
++        title: playbackContext?.title || p.playerTitle || p.itemTitle || null,
++        poster: playbackContext?.poster || p.poster || null,
++        background: playbackContext?.background || p.playerBackdropUrl || null,
++        episodeTitle: playbackContext?.episodeTitle || p.playerEpisodeTitle || null,
++        streamIdentity: playbackContext?.streamIdentity || null
++      };
++      if (!["series", "tv", "cloud"].includes(String(progressContext.itemType).toLowerCase())) {
++        progressContext.videoId = null;
++      }
++      const { ps5NativeReturn: _ignored, ...playerParams } = p;
++      const stack = Array.isArray(Router.stack) ? Router.stack : [];
++
++      const tr = (key, fallback, params = {}) => t(key, params, fallback);
++      return {
++        url: playbackUrl,
++        headers: requestHeaders || {},
++        startPosition,
++        title: String(p.playerTitle || p.itemTitle || meta.title || "").trim(),
++        episodeTitle: String(p.playerEpisodeTitle || meta.episodeTitle || "").trim(),
++        season: p.season ?? null,
++        episode: p.episode ?? null,
++        year: String(p.playerReleaseYear || p.releaseYear || p.year || meta.releaseYear || "").trim(),
++        description: String(p.playerDescription || meta.description || "").trim(),
++        itemType: String(p.itemType || "movie"),
++        logo: String(p.playerLogoUrl || p.logo || meta.logoUrl || ""),
++        background: String(p.playerBackdropUrl || p.backdrop || p.poster || ""),
++        poster: String(p.playerPosterUrl || p.poster || ""),
++        stream: {
++          title: String(current?.title || current?.name || "").trim(),
++          description: String(current?.description || "").trim(),
++          addon: String(current?.addonName || "").trim()
++        },
++        sources,
++        sourceIndex,
++        subtitles: sidecar,
++        subtitleRequests,
++        episodes,
++        nextEpisode: next
++          ? {
++              season: next.season,
++              episode: next.episode,
++              title: next.episodeTitle || "",
++              thumbnail: episodeThumbnailUrl(nextEntry) || "",
++              videoId: next.videoId,
++              released: next.hasAired !== false,
++              releasedLabel: next.released ? String(next.released).slice(0, 10) : ""
++            }
++          : null,
++        skipIntervals: (Array.isArray(this.skipIntervals) ? this.skipIntervals : [])
++          .map((interval) => ({
++            type: String(interval?.type || "intro").toLowerCase(),
++            start: Number(interval?.startTime ?? interval?.start ?? -1),
++            end: Number(interval?.endTime ?? interval?.end ?? -1)
++          }))
++          .filter((interval) => interval.end > interval.start && interval.start >= 0),
++        autoplayCount: Number(this.consecutiveAutoPlayCount || p.consecutiveAutoPlayCount || 0),
++        prefs: {
++          audioLanguages: [settings.preferredAudioLanguage, settings.secondaryPreferredAudioLanguage].map(languageOf).filter(Boolean),
++          subtitleLanguages: [style.preferredLanguage ?? settings.subtitleLanguage, style.secondaryPreferredLanguage]
++            .map(languageOf)
++            .filter(Boolean),
++          subtitlesEnabled: settings.subtitlesEnabled !== false && String(style.preferredLanguage || "") !== "off",
++          forcedOnlyWhenOff: style.useForcedSubtitles !== false,
++          subtitleStyle: {
++            size: Number(style.fontSize || 100),
++            color: String(style.textColor || "#FFFFFF"),
++            bold: Boolean(style.bold),
++            outline: style.outlineEnabled !== false,
++            background: backgroundAlpha,
++            offset: Math.max(0, Number(style.verticalOffset || 0) - Number(SUBTITLE_VERTICAL_OFFSET_DEFAULT || 0))
++          },
++          autoplayNext: Boolean(settings.autoplayNextEpisode),
++          nextThresholdMode: settings.nextEpisodeThresholdMode,
++          nextThresholdPercent: settings.nextEpisodeThresholdPercent,
++          nextThresholdMinutes: settings.nextEpisodeThresholdMinutesBeforeEnd,
++          skipIntro: settings.skipIntroEnabled !== false,
++          stillWatchingEpisodes: settings.stillWatchingEnabled ? Number(settings.stillWatchingEpisodeThreshold || 3) : 0,
++          clock: settings.osdClockEnabled !== false,
++          clock24h,
++          tzOffsetMinutes: -new Date().getTimezoneOffset()
++        },
++        strings: {
++          subtitles: tr("subtitle_dialog_title", "Subtitles"),
++          audio: tr("audio_dialog_title", "Audio"),
++          sources: tr("sources_title", "Sources"),
++          episodes: tr("episodes_panel_title", "Episodes"),
++          next_episode: tr("next_episode_label", "Next episode"),
++          ends_at: t("player_ends_at", ["%1$s"], "Ends at %1$s"),
++          youre_watching: tr("pause_you_are_watching", "You're watching"),
++          playback_error: tr("player_error_title", "Playback Error"),
++          go_back: tr("player_go_back", "Go Back"),
++          aspect_ratio: tr("player_more_aspect_ratio", "Aspect Ratio"),
++          play: tr("still_watching_continue", "Play"),
++          off: tr("subtitle_off", "Off"),
++          on: tr("ps5_native_on", "On"),
++          playing: tr("ps5_native_playing", "Playing"),
++          season: tr("season", "Season"),
++          specials: tr("specials", "Specials"),
++          episode: tr("episode", "Episode"),
++          language: tr("ps5_native_language", "Language"),
++          track: tr("ps5_native_track", "Track"),
++          style: tr("ps5_native_style", "Style"),
++          delay: tr("ps5_native_delay", "Delay"),
++          size: tr("ps5_native_size", "Size"),
++          position: tr("ps5_native_position", "Position"),
++          background: tr("ps5_native_background", "Background"),
++          outline: tr("ps5_native_outline", "Outline"),
++          bold: tr("ps5_native_bold", "Bold"),
++          built_in: tr("ps5_native_built_in", "Built-in"),
++          addon: tr("ps5_native_addon", "Addon"),
++          forced: tr("ps5_native_forced", "Forced"),
++          default: tr("ps5_native_default", "Default"),
++          loading: tr("ps5_native_loading", "Loading\u2026"),
++          unavailable: tr("ps5_native_unavailable", "Unavailable"),
++          no_subtitles: tr("ps5_native_no_subtitles", "No subtitles found for this stream"),
++          subtitles_off: tr("ps5_native_subtitles_off", "Subtitles are off"),
++          no_audio_tracks: tr("ps5_native_no_audio", "No other audio tracks"),
++          unknown_language: tr("ps5_native_unknown_language", "Unknown"),
++          opening: tr("ps5_native_opening", "Opening stream\u2026"),
++          buffering: tr("ps5_native_buffering", "Buffering\u2026"),
++          skip_intro: tr("skip_intro", "Skip Intro"),
++          skip_recap: tr("skip_recap", "Skip Recap"),
++          upcoming: tr("ps5_native_upcoming", "Upcoming"),
++          next_in: tr("ps5_native_next_in", "Playing in %1$s"),
++          press_to_play_next: tr("ps5_native_press_to_play", "Press \u2715 to play"),
++          open_failed: tr(
++            "ps5_native_open_failed",
++            "This stream could not be opened. The link may have expired, or the source is unavailable."
++          ),
++          decode_failed: tr("ps5_native_decode_failed", "This video could not be decoded."),
++          did_not_start: tr("ps5_native_did_not_start", "Playback did not start. The source may be too slow or unavailable."),
++          audio_switch_failed: tr("ps5_native_audio_failed", "That audio track could not be played"),
++          aspect_fit: tr("ps5_native_aspect_fit", "Fit"),
++          aspect_fill: tr("ps5_native_aspect_fill", "Fill"),
++          aspect_stretch: tr("ps5_native_aspect_stretch", "Stretch")
++        },
++        // Returned untouched with the result (the app never sees it).
++        context: plainCopy({
++          version: 1,
++          profileId: ProfileManager.getActiveProfileId(),
++          stack: stack.slice(-12),
++          playerParams,
++          progressContext,
++          scrobble: typeof this.buildScrobbleContext === "function" ? this.buildScrobbleContext() : null
++        })
++      };
++    },
++    // Nuvio has reopened on this player route after the native player: save
++    // the progress, tell Trakt/Simkl, then do what the viewer chose there.
++    async finishPs5NativePlayback(nativeReturn) {
++      const result = nativeReturn?.result || {};
++      const context = nativeReturn?.context || {};
++      const positionMs = Math.max(0, Math.round(Number(result.position || 0) * 1000));
++      const durationMs = Math.max(0, Math.round(Number(result.duration || 0) * 1000));
++      if (this.params) this.params.ps5NativeReturn = null;
++      try {
++        if (context.progressContext?.itemId && positionMs > 0 && durationMs > 0) {
++          await PlayerController.flushProgress(positionMs, durationMs, false, context.progressContext, {
++            allowCloudSync: true,
++            syncRemote: true
++          });
++        }
++      } catch (error) {
++        console.warn("PS5 native progress save failed", error);
++      }
++      try {
++        if (TrackingScrobbleService.isEnabled() && context.scrobble && positionMs > 0 && durationMs > 0) {
++          TrackingScrobbleService.stop({
++            ...context.scrobble,
++            positionMs,
++            durationMs,
++            progressPercent: Math.min(100, (positionMs / durationMs) * 100)
++          });
++        }
++      } catch (error) {
++        console.warn("PS5 native scrobble failed", error);
++      }
++
++      const action = result.action || null;
++      if (action?.type === "next") {
++        this.consecutiveAutoPlayCount = Number(this.params?.consecutiveAutoPlayCount || 0);
++        return this.playNextEpisode({ userInitiated: result.state !== "ended" });
++      }
++      if (action?.type === "episode") {
++        const target = (this.episodes || []).find(
++          (episode) => Number(episode?.season) === Number(action.season) && Number(episode?.episode) === Number(action.episode)
++        );
++        if (target) {
++          return this.openNextEpisodeStreamPicker(
++            {
++              videoId: target.id,
++              season: target.season,
++              episode: target.episode,
++              episodeTitle: target.title || "",
++              episodeLabel: `S${target.season}E${target.episode}`
++            },
++            { forceReload: true }
++          );
++        }
++      }
++      if (result.state === "error") {
++        this.container?.classList.remove("player-ps5-native-handoff");
++        this.showStartupError(String(result.error || t("player_error_playback_fallback", {}, "Playback error")), {
++          streamCandidate: this.getCurrentStreamCandidate?.() || null,
++          reason: "ps5-native"
++        });
++        return undefined;
++      }
++      // The page rebuilt the browser history of the screens before playback
++      // (see app.js), so this returns to Sources just as an in-page Back does.
++      const outcome = this.navigateBackToStreamScreen();
++      if (outcome !== "history") {
++        // Rebuilt in place instead: that screen is now the current one, not
++        // one Back away.
++        const stack = Array.isArray(Router.stack) ? Router.stack : [];
++        if (stack.length && stack[stack.length - 1]?.route === Router.current) {
++          stack.pop();
++        }
++      }
++      return outcome;
++    },
+     getStartupErrorMessage(mediaErrorCode = 0, detail = "", streamCandidate = this.getCurrentStreamCandidate()) {
+       const code = Number(mediaErrorCode || 0);
+       const compatibilityMessage = this.getWebHeaderRestrictedStreamMessage(streamCandidate);
+diff --git a/js/ui/screens/search/searchScreenMethods-01-get-route-state-key.js b/js/ui/screens/search/searchScreenMethods-01-get-route-state-key.js
+index c5e736d..1277b5d 100644
+--- a/js/ui/screens/search/searchScreenMethods-01-get-route-state-key.js
++++ b/js/ui/screens/search/searchScreenMethods-01-get-route-state-key.js
+@@ -196,8 +196,10 @@ export function createSearchScreenMethods01() {
+       this.restoredFocusedDescriptor = null;
+       // TV platforms provide voice input through their native keyboard/IME, not
+       // through a supported Web Speech API that an in-app button can start.
++      // The PS5 browser keeps the "browser" name but has no microphone input.
+       this.voiceSearchSupported =
+         Platform.isBrowser() &&
++        !Platform.isPS5() &&
+         typeof window !== "undefined" &&
+         (typeof window.SpeechRecognition === "function" || typeof window.webkitSpeechRecognition === "function");
+       this.voiceSearchActive = false;
+diff --git a/js/ui/screens/search/searchScreenMethods-03-render-recent-searches.js b/js/ui/screens/search/searchScreenMethods-03-render-recent-searches.js
+index 2c93bd5..00c1312 100644
+--- a/js/ui/screens/search/searchScreenMethods-03-render-recent-searches.js
++++ b/js/ui/screens/search/searchScreenMethods-03-render-recent-searches.js
+@@ -14,7 +14,10 @@ export function createSearchScreenMethods03() {
+     POSTER_HOLD_DELAY_MS,
+     escapeHtml,
+     t,
+-    escapeSelectorValue
++    escapeSelectorValue,
++    Platform,
++    getInputSelectionSnapshot,
++    restoreInputSelection
+   } = internals;
+ 
+   return {
+@@ -66,8 +69,86 @@ export function createSearchScreenMethods03() {
+     },
+     render() {
+       this.cancelScheduledRender();
++      // While the PS5 keyboard is up, its field must stay in the page: a new
++      // one (and the explicit blur below) closes the keyboard mid-word.
++      const liveInput = this.container?.querySelector("#searchInput");
++      if (
++        Platform.isPS5() &&
++        liveInput &&
++        document.activeElement === liveInput &&
++        !this.pendingAutoFocusResults &&
++        this.renderKeepingSearchInput(liveInput)
++      ) {
++        return;
++      }
++      this.container.innerHTML = this.renderMarkup();
++      this.searchRouteEnterPending = false;
++      this.afterRender();
++      const input = this.container.querySelector("#searchInput");
++      input?.blur?.();
++      this.restoreScrollState();
++      const shouldFocusResults = Boolean(this.pendingAutoFocusResults && this.navModel?.rows?.[0]?.[0]);
++      if (this.focusZone === "sidebar") {
++        this.focusSidebarNode();
++      } else {
++        this.restoreContentFocus(shouldFocusResults);
++      }
++      this.pendingAutoFocusResults = false;
++    },
++    afterRender() {
++      ScreenUtils.indexFocusables(this.container);
++      this.buildNavigationModel();
++      bindRootSidebarEvents(this.container, {
++        currentRoute: "search",
++        onSelectedAction: () => this.closeSidebarToContent(),
++        onExpandSidebar: () => this.openSidebar()
++      });
++      this.bindSearchInputEvents();
++      this.bindActionEvents();
++    },
++    // Rebuilds everything around the search field, which stays where it is
++    // with its focus, value and caret. False when the header itself changed.
++    renderKeepingSearchInput(liveInput) {
++      const header = liveInput.closest(".search-header");
++      const main = header?.parentElement;
++      const shell = main?.parentElement;
++      const scratch = document.createElement("div");
++      scratch.innerHTML = this.renderMarkup();
++      const nextShell = scratch.firstElementChild;
++      const nextHeader = nextShell?.querySelector(".search-header");
++      const nextMain = nextHeader?.parentElement;
++      const actions = (node) =>
++        Array.from(node.querySelectorAll("[data-action]"))
++          .map((item) => item.dataset.action)
++          .join(",");
++      if (!shell || shell.parentElement !== this.container || !nextHeader || actions(header) !== actions(nextHeader)) {
++        return false;
++      }
++      const selection = getInputSelectionSnapshot(liveInput);
++      shell.className = nextShell.className;
++      main.className = nextMain.className;
++      header.className = nextHeader.className;
++      Array.from(shell.children).forEach((child) => {
++        if (child !== main) child.remove();
++      });
++      let beforeMain = true;
++      Array.from(nextShell.children).forEach((child) => {
++        if (child === nextMain) beforeMain = false;
++        else if (beforeMain) shell.insertBefore(child, main);
++        else shell.appendChild(child);
++      });
++      while (header.nextSibling) header.nextSibling.remove();
++      while (nextHeader.nextSibling) main.appendChild(nextHeader.nextSibling);
++      this.searchRouteEnterPending = false;
++      this.afterRender();
++      this.focusNode(this.container.querySelector(".focusable.focused") || null, liveInput);
++      restoreInputSelection(liveInput, selection);
++      this.pendingAutoFocusResults = false;
++      return true;
++    },
++    renderMarkup() {
+       const queryText = this.query || "";
+-      this.container.innerHTML = `
++      return `
+           <div class="home-shell search-screen-shell${ScreenUtils.routeEnterClass(this, this.searchRouteEnterPending, " search-route-enter")}">
+             ${renderRootSidebar({
+               selectedRoute: "search",
+@@ -114,27 +195,6 @@ export function createSearchScreenMethods03() {
+             </main>
+           </div>
+         `;
+-      this.searchRouteEnterPending = false;
+-
+-      ScreenUtils.indexFocusables(this.container);
+-      this.buildNavigationModel();
+-      bindRootSidebarEvents(this.container, {
+-        currentRoute: "search",
+-        onSelectedAction: () => this.closeSidebarToContent(),
+-        onExpandSidebar: () => this.openSidebar()
+-      });
+-      this.bindSearchInputEvents();
+-      this.bindActionEvents();
+-      const input = this.container.querySelector("#searchInput");
+-      input?.blur?.();
+-      this.restoreScrollState();
+-      const shouldFocusResults = Boolean(this.pendingAutoFocusResults && this.navModel?.rows?.[0]?.[0]);
+-      if (this.focusZone === "sidebar") {
+-        this.focusSidebarNode();
+-      } else {
+-        this.restoreContentFocus(shouldFocusResults);
+-      }
+-      this.pendingAutoFocusResults = false;
+     },
+     isPosterHoldTarget(node) {
+       return (
+diff --git a/js/ui/screens/search/searchScreenMethods-05-ensure-header-visible.js b/js/ui/screens/search/searchScreenMethods-05-ensure-header-visible.js
+index 8242b53..cb7c483 100644
+--- a/js/ui/screens/search/searchScreenMethods-05-ensure-header-visible.js
++++ b/js/ui/screens/search/searchScreenMethods-05-ensure-header-visible.js
+@@ -3,6 +3,7 @@ import * as internals from "./searchScreen.js";
+ 
+ export function createSearchScreenMethods05() {
+   const {
++    Platform,
+     SEARCH_HISTORY_MAX_ITEMS,
+     SearchHistoryStore,
+     MODERN_HOME_CONSTANTS,
+@@ -197,7 +198,7 @@ export function createSearchScreenMethods05() {
+       this.recentSearches = SearchHistoryStore.remove(query);
+       this.requestRender();
+     },
+-    scheduleSearchFromInput(input) {
++    scheduleSearchFromInput(input, minDelayMs = 0) {
+       this.cancelScheduledInputSearch();
+       const nextQuery = trimLeadingWhitespace(input?.value || "");
+       const selectionSnapshot = getInputSelectionSnapshot(input);
+@@ -213,7 +214,7 @@ export function createSearchScreenMethods05() {
+         }
+       }
+       this.query = nextQuery.trim();
+-      const delay = this.query.length >= 2 ? 320 : 120;
++      const delay = Math.max(minDelayMs, this.query.length >= 2 ? 320 : 120);
+       this.inputSearchTimer = setTimeout(() => {
+         this.inputSearchTimer = null;
+         void this.runSearchFromInput(input, { autoFocusResults: false });
+@@ -226,9 +227,26 @@ export function createSearchScreenMethods05() {
+ 
+       input.addEventListener("input", (event) => {
+         this.query = trimLeadingWhitespace(event.target?.value || "");
+-        this.scheduleSearchFromInput(input);
++        // Results refresh around the field without replacing it (render keeps
++        // a focused field on PS5), so the console's keyboard stays up and
++        // results follow the typing; after a longer pause there, since each
++        // refresh costs more on the console than on a TV.
++        this.scheduleSearchFromInput(input, Platform.isPS5() ? 900 : 0);
+       });
+ 
++      if (Platform.isPS5()) {
++        const searchWhenTypingEnds = () => {
++          // Cross on a field that has focus blurs it for a moment to raise the
++          // keyboard (ps5Input refocusField); that is not the end of typing.
++          if (input.ps5Refocus) return;
++          if (String(this.query || "").trim() === String(this.lastSubmittedQuery || "").trim()) return;
++          this.cancelScheduledInputSearch();
++          void this.runSearchFromInput(input, { autoFocusResults: false, rememberToHistory: true });
++        };
++        input.addEventListener("change", searchWhenTypingEnds);
++        input.addEventListener("blur", searchWhenTypingEnds);
++      }
++
+       input.addEventListener("focus", () => {
+         const current = this.container?.querySelector(".focusable.focused") || null;
+         if (current !== input) {
+@@ -248,6 +266,13 @@ export function createSearchScreenMethods05() {
+           autoFocusResults: true,
+           rememberToHistory: true
+         });
++        // The results came in while typing, so this search changed nothing:
++        // Enter (the console keyboard's Done) still means "take me to them".
++        const first = this.container?.querySelector(".search-results-row .focusable") || null;
++        if (Platform.isPS5() && this.mode === "search" && first && document.activeElement === input) {
++          input.blur();
++          this.focusNode(input, first);
++        }
+       });
+     },
+     isSearchInputEditingActive(event = null) {
+diff --git a/js/ui/screens/settings/settingsScreen.js b/js/ui/screens/settings/settingsScreen.js
+index 9a13a56..e01e6f4 100644
+--- a/js/ui/screens/settings/settingsScreen.js
++++ b/js/ui/screens/settings/settingsScreen.js
+@@ -14,6 +14,7 @@ import { createSettingsScreenMethods12 } from "./settingsScreenMethods-12-render
+ import { createSettingsScreenMethods13 } from "./settingsScreenMethods-13-apply-focus.js";
+ import { createSettingsScreenMethods14 } from "./settingsScreenMethods-14-activate-focused.js";
+ import { createSettingsScreenMethods15 } from "./settingsScreenMethods-15-cleanup.js";
++import { createSettingsScreenPs5Methods } from "./settingsScreenPs5Section.js";
+ 
+ export * from "./settingsScreenContext.js";
+ export const SettingsScreen = {
+@@ -31,5 +32,6 @@ export const SettingsScreen = {
+   ...createSettingsScreenMethods12(),
+   ...createSettingsScreenMethods13(),
+   ...createSettingsScreenMethods14(),
+-  ...createSettingsScreenMethods15()
++  ...createSettingsScreenMethods15(),
++  ...createSettingsScreenPs5Methods()
+ };
+diff --git a/js/ui/screens/settings/settingsScreenHelpers-03-clamp-subtitle-text-opacity.js b/js/ui/screens/settings/settingsScreenHelpers-03-clamp-subtitle-text-opacity.js
+index f63672d..54bbad5 100644
+--- a/js/ui/screens/settings/settingsScreenHelpers-03-clamp-subtitle-text-opacity.js
++++ b/js/ui/screens/settings/settingsScreenHelpers-03-clamp-subtitle-text-opacity.js
+@@ -331,6 +331,14 @@ export const SECTION_META = [
+     labelKey: "settings.sections.playback.label",
+     subtitleKey: "settings.sections.playback.subtitle"
+   },
++  {
++    // Shown on the PS5 only (see getVisibleSections).
++    id: "ps5",
++    labelKey: "settings_ps5_title",
++    label: "PlayStation 5",
++    subtitleKey: "settings_ps5_subtitle",
++    subtitle: "Controller, player and console"
++  },
+   {
+     id: "trakt",
+     labelKey: "settings_tracking_title",
+@@ -358,6 +366,7 @@ export const SECTION_ICONS = {
+   integration: "link",
+   streams: "style",
+   advanced: "tune",
++  ps5: "sports_esports",
+   trakt: "trakt",
+   about: "info"
+ };
+diff --git a/js/ui/screens/settings/settingsScreenHelpers-04-row-icons.js b/js/ui/screens/settings/settingsScreenHelpers-04-row-icons.js
+index c02a695..17a4b75 100644
+--- a/js/ui/screens/settings/settingsScreenHelpers-04-row-icons.js
++++ b/js/ui/screens/settings/settingsScreenHelpers-04-row-icons.js
+@@ -352,6 +352,12 @@ export function renderSectionNavIcon(sectionId) {
+       "settings-nav-icon settings-nav-icon-svg"
+     );
+   }
++  if (sectionId === "ps5") {
++    return iconSvg(
++      '<path d="M21 6H3c-1.1 0-2 .9-2 2v8c0 1.1.9 2 2 2h18c1.1 0 2-.9 2-2V8c0-1.1-.9-2-2-2zm-10 7H8v3H6v-3H3v-2h3V8h2v3h3v2zm4.5 2c-.83 0-1.5-.67-1.5-1.5s.67-1.5 1.5-1.5 1.5.67 1.5 1.5-.67 1.5-1.5 1.5zm4-3c-.83 0-1.5-.67-1.5-1.5S18.67 9 19.5 9s1.5.67 1.5 1.5-.67 1.5-1.5 1.5z"></path>',
++      "settings-nav-icon settings-nav-icon-svg"
++    );
++  }
+   const iconName = SECTION_ICONS[sectionId] || "settings";
+   return `<span class="settings-nav-icon settings-nav-icon-material material-icons" aria-hidden="true">${iconName}</span>`;
+ }
+diff --git a/js/ui/screens/settings/settingsScreenHelpers-08-update-settings-scroll-indicators.js b/js/ui/screens/settings/settingsScreenHelpers-08-update-settings-scroll-indicators.js
+index ea7858e..3115ec0 100644
+--- a/js/ui/screens/settings/settingsScreenHelpers-08-update-settings-scroll-indicators.js
++++ b/js/ui/screens/settings/settingsScreenHelpers-08-update-settings-scroll-indicators.js
+@@ -299,6 +299,9 @@ export function getVisibleSections(model) {
+     if (section.id === "plugins" && !arePluginsSupported()) {
+       return false;
+     }
++    if (section.id === "ps5" && !Platform.isPS5()) {
++      return false;
++    }
+     // Android keeps Fusion/stream presentation controls inside the advanced
+     // part of Layout, which is not exposed in Essential mode.
+     if (isEssential && section.id === "streams") {
+diff --git a/js/ui/screens/settings/settingsScreenMethods-12-render-trakt-stats-strip.js b/js/ui/screens/settings/settingsScreenMethods-12-render-trakt-stats-strip.js
+index 8bed440..49abbfc 100644
+--- a/js/ui/screens/settings/settingsScreenMethods-12-render-trakt-stats-strip.js
++++ b/js/ui/screens/settings/settingsScreenMethods-12-render-trakt-stats-strip.js
+@@ -1,9 +1,11 @@
+ /* eslint-disable no-unused-vars */
+ import * as internals from "./settingsScreenContext.js";
++import { Ps5ConsoleInfo } from "../../../platform/ps5/ps5ConsoleInfo.js";
+ 
+ export function createSettingsScreenMethods12() {
+   const {
+     Router,
++    Platform,
+     ScreenUtils,
+     renderMemberBrandWordmark,
+     bindRootSidebarEvents,
+@@ -119,7 +121,15 @@ export function createSettingsScreenMethods12() {
+       });
+       this.actionMap.set("about:supporters", () => Router.navigate("supportersContributors"));
+       this.actionMap.set("about:licenses", () => Router.navigate("licensesAttributions"));
++      const isPs5 = Platform.isPS5();
++      if (isPs5) this.ensurePs5Version();
+       this.actionMap.set("about:checkUpdates", async () => {
++        // PS5: the TV releases are Tizen/webOS packages; this console updates
++        // with the Nuvio PS5 payload.
++        if (isPs5) {
++          await this.checkPs5ForUpdate();
++          return;
++        }
+         this.aboutUpdateStatus = t("update_checking", {}, "Checking for updates…");
+         await this.render({ refreshModel: false });
+         try {
+@@ -144,6 +154,7 @@ export function createSettingsScreenMethods12() {
+               })}
+               <p class="settings-about-copy">${t("settings.about.madeWithLove")}</p>
+               <p class="settings-about-copy">${t("settings.about.version", { version: SETTINGS_VERSION_LABEL })}</p>
++              ${isPs5 && Ps5ConsoleInfo.version() ? `<p class="settings-about-copy">${escapeHtml(`Nuvio PS5 ${Ps5ConsoleInfo.version()}`)}</p>` : ""}
+               <p class="settings-about-copy">${t("settings.about.portedBy")}</p>
+             </div>
+             <div class="settings-stack">
+@@ -151,7 +162,8 @@ export function createSettingsScreenMethods12() {
+                 focusKey: "about:checkUpdates",
+                 title: t("about_check_updates", {}, "Check for updates"),
+                 subtitle:
+-                  this.aboutUpdateStatus || t("about_check_updates_subtitle", {}, "Check the latest release for manual installation")
++                  (isPs5 ? this.ps5UpdateStatus : this.aboutUpdateStatus) ||
++                  t("about_check_updates_subtitle", {}, "Check the latest release for manual installation")
+               })}
+               ${this.renderActionRow({
+                 focusKey: "about:privacy",
+@@ -189,6 +201,7 @@ export function createSettingsScreenMethods12() {
+       if (section.id === "integration") return this.renderIntegrationSection(model);
+       if (section.id === "streams") return this.renderStreamsSection(model);
+       if (section.id === "playback") return this.renderPlaybackSection(model);
++      if (section.id === "ps5") return this.renderPs5Section(model);
+       if (section.id === "trakt") return this.renderTraktLauncher(model);
+       if (section.id === "advanced") return this.renderAdvancedSection(model);
+       return this.renderAboutSection(model);
+diff --git a/js/ui/screens/settings/settingsScreenPlaybackMarkup-01-general.js b/js/ui/screens/settings/settingsScreenPlaybackMarkup-01-general.js
+index 38dd7b5..2ed3c90 100644
+--- a/js/ui/screens/settings/settingsScreenPlaybackMarkup-01-general.js
++++ b/js/ui/screens/settings/settingsScreenPlaybackMarkup-01-general.js
+@@ -14,6 +14,9 @@ export function renderPlaybackGeneralBody(model) {
+     arePluginsSupported,
+     translateOptionCaption
+   } = internals;
++  // PS5: the native player draws its own loading, pause and post-play screens
++  // and never reads these switches, so they are left out there.
++  const webPlayer = !Platform.isPS5();
+   return `
+           <div class="settings-stack">
+             ${this.renderToggleRow({
+@@ -22,14 +25,14 @@ export function renderPlaybackGeneralBody(model) {
+               subtitle: t("settings.playback.autoplayNextEpisode.subtitle"),
+               checked: Boolean(model.player.autoplayNextEpisode)
+             })}
+-            ${this.renderToggleRow({
++            ${webPlayer ? this.renderToggleRow({
+               focusKey: "playback:postPlayRecommendations",
+               title: t("autoplay_post_play_recommendations", {}, "Post-play Recommendations"),
+               subtitle: t("autoplay_post_play_recommendations_sub", {}, "Show recommendations near the end of movies and series."),
+               checked: model.player.postPlayRecommendationsEnabled !== false
+-            })}
++            }) : ""}
+             ${
+-              model.player.postPlayRecommendationsEnabled !== false
++              webPlayer && model.player.postPlayRecommendationsEnabled !== false
+                 ? this.renderActionRow({
+                     focusKey: "playback:postPlayMovieThreshold",
+                     title: t("autoplay_post_play_movie_threshold", {}, "Movie Recommendation Timing"),
+@@ -68,6 +71,7 @@ export function renderPlaybackGeneralBody(model) {
+               ),
+               checked: Boolean(model.player.skipIntroEnabled)
+             })}
++            ${webPlayer ? `
+             ${this.renderToggleRow({ focusKey: "playback:loadingOverlay", title: t("playback_loading_overlay"), subtitle: t("playback_loading_overlay_sub"), checked: model.player.loadingOverlayEnabled !== false })}
+             ${this.renderToggleRow({ focusKey: "playback:loadingStatus", title: t("playback_show_loading_status", {}, "Detailed loading status"), subtitle: t("playback_show_loading_status_sub", {}, "Show detailed player loading progress"), checked: model.player.showPlayerLoadingStatus !== false })}
+             ${Platform.isWebOS() ? this.renderToggleRow({ focusKey: "playback:minimalBufferingUi", title: t("playback_minimal_buffering_ui", {}, "Minimal buffering UI"), subtitle: t("playback_minimal_buffering_ui_sub", {}, "Show only the spinner when playback buffers after it has started"), checked: Boolean(model.player.minimalBufferingUiEnabled) }) : ""}
+@@ -84,6 +88,7 @@ export function renderPlaybackGeneralBody(model) {
+                 });
+               })
+               .join("")}
++            ` : ""}
+             ${this.renderToggleRow({
+               focusKey: "playback:osdClock",
+               title: t("playback_osd_clock", {}, "OSD Clock"),
+diff --git a/js/ui/screens/settings/settingsScreenPlaybackMarkup-04-subtitles.js b/js/ui/screens/settings/settingsScreenPlaybackMarkup-04-subtitles.js
+index 789a98e..10945c9 100644
+--- a/js/ui/screens/settings/settingsScreenPlaybackMarkup-04-subtitles.js
++++ b/js/ui/screens/settings/settingsScreenPlaybackMarkup-04-subtitles.js
+@@ -1,6 +1,13 @@
+ /* eslint-disable no-unused-vars */
+ import * as internals from "./settingsScreenContext.js";
+ 
++// The PS5 player draws a black box behind the text and uses only the alpha.
++function backgroundOpacityLabel(color) {
++  const hex = String(color || "");
++  const alpha = /^#[0-9a-f]{8}$/i.test(hex) ? parseInt(hex.slice(7, 9), 16) / 255 : 0;
++  return alpha > 0 ? `${Math.round(alpha * 100)}%` : "None";
++}
++
+ export function renderPlaybackSubtitleBody(model) {
+   const {
+     SUBTITLE_VERTICAL_OFFSET_DEFAULT,
+@@ -16,8 +23,13 @@ export function renderPlaybackSubtitleBody(model) {
+     clampSubtitleOffset,
+     t,
+     labelForSubtitlePlaybackLanguage,
+-    renderModeLabel
++    renderModeLabel,
++    Platform
+   } = internals;
++  // PS5: the native player draws subtitles itself (libass) and lists every
++  // track; it reads the languages, size, position, bold, color, background and
++  // outline, and nothing else here.
++  const webPlayer = !Platform.isPS5();
+   return `
+           <div class="settings-stack">
+             ${this.renderActionRow({
+@@ -27,6 +39,7 @@ export function renderPlaybackSubtitleBody(model) {
+               value: labelForSubtitlePlaybackLanguage(model.player.subtitleLanguage)
+             })}
+             ${this.renderActionRow({ focusKey: "playback:secondarySubtitleLanguage", title: t("sub_secondary_lang", {}, "Secondary subtitle language"), subtitle: t("sub_secondary_lang_sub", {}, "Fallback language when the preferred language is unavailable"), value: labelForSubtitlePlaybackLanguage(model.player.secondarySubtitleLanguage) })}
++            ${webPlayer ? `
+             ${this.renderToggleRow({
+               focusKey: "playback:useForcedSubtitles",
+               title: t("settings.playback.useForcedSubtitles.title", {}, "Use forced subtitles"),
+@@ -43,7 +56,8 @@ export function renderPlaybackSubtitleBody(model) {
+               subtitle: t("sub_show_only_preferred_languages_desc", {}, "Hide all other subtitles languages from selection list"),
+               checked: Boolean(model.player.subtitleStyle?.showOnlyPreferredLanguages)
+             })}
+-            ${this.renderActionRow({ focusKey: "playback:subtitleStartupMode", title: t("sub_startup_mode_title", {}, "Subtitle startup mode"), subtitle: t("sub_startup_mode_all_desc", {}, "Choose how addon subtitles are loaded at startup"), value: t(model.player.addonSubtitleStartupMode === "FAST_STARTUP" ? "sub_startup_mode_fast" : model.player.addonSubtitleStartupMode === "PREFERRED_ONLY" ? "sub_startup_mode_preferred" : "sub_startup_mode_all") })}
++            ` : ""}
++            ${webPlayer ? this.renderActionRow({ focusKey: "playback:subtitleStartupMode", title: t("sub_startup_mode_title", {}, "Subtitle startup mode"), subtitle: t("sub_startup_mode_all_desc", {}, "Choose how addon subtitles are loaded at startup"), value: t(model.player.addonSubtitleStartupMode === "FAST_STARTUP" ? "sub_startup_mode_fast" : model.player.addonSubtitleStartupMode === "PREFERRED_ONLY" ? "sub_startup_mode_preferred" : "sub_startup_mode_all") }) : ""}
+             ${this.renderActionRow({
+               focusKey: "playback:subtitleSize",
+               title: t("settings.playback.subtitleSize.title", {}, "Subtitle size"),
+@@ -80,7 +94,7 @@ export function renderPlaybackSubtitleBody(model) {
+                 normalizeSubtitleStyleHex(model.player.subtitleStyle?.textColor, "#FFFFFF")
+               )
+             })}
+-            ${this.renderActionRow({
++            ${webPlayer ? this.renderActionRow({
+               focusKey: "playback:subtitleTextOpacity",
+               title: t("subtitle_style_text_opacity", {}, "Text Opacity"),
+               subtitle: "Opacity applied to subtitle text independently of its color and background.",
+@@ -89,8 +103,8 @@ export function renderPlaybackSubtitleBody(model) {
+                 clampSubtitleTextOpacity(model.player.subtitleStyle?.textOpacity),
+                 `${clampSubtitleTextOpacity(model.player.subtitleStyle?.textOpacity)}%`
+               )
+-            })}
+-            ${this.renderActionRow({ focusKey: "playback:subtitleBackgroundColor", title: t("sub_bg_color", {}, "Subtitle background color"), subtitle: t("sub_bg_color", {}, "Background behind subtitle text"), value: String(model.player.subtitleStyle?.backgroundColor || "#00000000") })}
++            }) : ""}
++            ${this.renderActionRow({ focusKey: "playback:subtitleBackgroundColor", title: t("sub_bg_color", {}, "Subtitle background color"), subtitle: t("sub_bg_color", {}, "Background behind subtitle text"), value: webPlayer ? String(model.player.subtitleStyle?.backgroundColor || "#00000000") : backgroundOpacityLabel(model.player.subtitleStyle?.backgroundColor) })}
+             ${this.renderToggleRow({
+               focusKey: "playback:subtitleOutline",
+               title: t("settings.playback.subtitleOutline.title", {}, "Subtitle outline"),
+@@ -98,7 +112,7 @@ export function renderPlaybackSubtitleBody(model) {
+               checked: Boolean(model.player.subtitleStyle?.outlineEnabled)
+             })}
+             ${
+-              model.player.subtitleStyle?.outlineEnabled
++              webPlayer && model.player.subtitleStyle?.outlineEnabled
+                 ? this.renderActionRow({
+                     focusKey: "playback:subtitleOutlineColor",
+                     title: t("settings.playback.subtitleOutlineColor.title", {}, "Outline color"),
+@@ -111,12 +125,12 @@ export function renderPlaybackSubtitleBody(model) {
+                   })
+                 : ""
+             }
+-            ${this.renderActionRow({
++            ${webPlayer ? this.renderActionRow({
+               focusKey: "playback:renderMode",
+               title: t("settings.playback.renderMode.title"),
+               subtitle: t("settings.playback.renderMode.subtitle"),
+               value: renderModeLabel(model.player.subtitleRenderMode)
+-            })}
++            }) : ""}
+           </div>
+         `;
+ }
+diff --git a/js/ui/screens/settings/settingsScreenPlaybackMarkup-05-p2p.js b/js/ui/screens/settings/settingsScreenPlaybackMarkup-05-p2p.js
+index dd70028..b2c6cdc 100644
+--- a/js/ui/screens/settings/settingsScreenPlaybackMarkup-05-p2p.js
++++ b/js/ui/screens/settings/settingsScreenPlaybackMarkup-05-p2p.js
+@@ -12,7 +12,7 @@ export function renderPlaybackP2pBody(model, { torrentSettings, tizenP2pUnsuppor
+               checked: tizenP2pUnsupported ? false : Boolean(torrentSettings.p2pEnabled),
+               disabled: tizenP2pUnsupported
+             })}
+-            ${this.renderToggleRow({
++            ${internals.Platform.isPS5() ? "" : this.renderToggleRow({
+               focusKey: "playback:hideTorrentStats",
+               title: t("settings_p2p_hide_stats_title"),
+               subtitle: tizenP2pUnsupported ? p2pUnavailableSubtitle : t("settings_p2p_hide_stats_subtitle"),
+diff --git a/js/ui/screens/settings/settingsScreenPlaybackMarkup-06-section.js b/js/ui/screens/settings/settingsScreenPlaybackMarkup-06-section.js
+index 7b8bd57..8bd6588 100644
+--- a/js/ui/screens/settings/settingsScreenPlaybackMarkup-06-section.js
++++ b/js/ui/screens/settings/settingsScreenPlaybackMarkup-06-section.js
+@@ -10,10 +10,14 @@ export function renderPlaybackSectionMarkup(model) {
+   const { TorrentSettingsStore, Platform, TizenCapabilities, SECTION_META, t } = internals;
+   const expanded = this.expandedSections.playback;
+   const torrentSettings = model.torrent || TorrentSettingsStore.get();
+-  const tizenP2pUnsupported = TizenCapabilities.isP2pUnsupported();
+-  const p2pUnavailableSubtitle = tizenP2pUnsupported
+-    ? t("settings_p2p_unsupported_subtitle", {}, "Not supported on this TV.")
+-    : t("settings_p2p_subtitle");
++  const isPs5 = Platform.isPS5();
++  // PS5: no torrent engine; torrent links play only through a debrid service.
++  const tizenP2pUnsupported = TizenCapabilities.isP2pUnsupported() || isPs5;
++  const p2pUnavailableSubtitle = isPs5
++    ? t("settings_p2p_ps5_subtitle", {}, "The PS5 plays torrent links through a debrid service. Connect one in Integrations.")
++    : tizenP2pUnsupported
++      ? t("settings_p2p_unsupported_subtitle", {}, "Not supported on this TV.")
++      : t("settings_p2p_subtitle");
+   const generalBody = renderPlaybackGeneralBody.call(this, model);
+   const audioBody = renderPlaybackAudioBody.call(this, model);
+   const audioCompatibilityBody = renderPlaybackAudioCompatibilityBody.call(this, model);
+@@ -66,7 +70,7 @@ export function renderPlaybackSectionMarkup(model) {
+               ${this.renderCollapsibleRow({
+                 focusKey: "playback:toggle:p2p",
+                 title: t("settings_p2p_title"),
+-                subtitle: t("settings_p2p_subtitle"),
++                subtitle: isPs5 ? p2pUnavailableSubtitle : t("settings_p2p_subtitle"),
+                 expanded: Boolean(expanded.p2p),
+                 bodyHtml: p2pBody
+               })}
+diff --git a/js/ui/screens/stream/streamScreenHelpers-02-flatten-streams.js b/js/ui/screens/stream/streamScreenHelpers-02-flatten-streams.js
+index d54775b..7d033a4 100644
+--- a/js/ui/screens/stream/streamScreenHelpers-02-flatten-streams.js
++++ b/js/ui/screens/stream/streamScreenHelpers-02-flatten-streams.js
+@@ -160,6 +160,30 @@ export function flattenStreams(streamResult) {
+   return flattened;
+ }
+ 
++// Torrent links (infoHash only) an addon returned that nothing here can play:
++// flattenStreams() drops them (no torrent engine or debrid resolver). Counted
++// so the PS5 can explain an otherwise empty list.
++export function countUnlistedTorrentStreams(streamResult) {
++  if (!streamResult || streamResult.status !== "success") {
++    return 0;
++  }
++  let count = 0;
++  (streamResult.data || []).forEach((group) => {
++    (group.streams || []).forEach((stream) => {
++      const entry = { ...stream, raw: stream };
++      if (
++        stream?.infoHash &&
++        !DirectDebridResolver.shouldListStream(entry) &&
++        !WebOsEngineFsResolver.canResolveStream(entry) &&
++        !TizenStreamingServerResolver.canResolveStream(entry)
++      ) {
++        count += 1;
++      }
++    });
++  });
++  return count;
++}
++
+ export function mergeStreamItems(existing = [], incoming = []) {
+   const order = [];
+   const byKey = new Map();
+diff --git a/js/ui/screens/stream/streamScreenMethods-04-load-streams.js b/js/ui/screens/stream/streamScreenMethods-04-load-streams.js
+index f973832..de02c68 100644
+--- a/js/ui/screens/stream/streamScreenMethods-04-load-streams.js
++++ b/js/ui/screens/stream/streamScreenMethods-04-load-streams.js
+@@ -17,6 +17,7 @@ export function createStreamScreenMethods04() {
+     normalizeType,
+     streamMergeKey,
+     flattenStreams,
++    countUnlistedTorrentStreams,
+     mergeStreamItems,
+     ensureAddonLogoImageProxyReady,
+     preloadMatchedStreamBadgeImages,
+@@ -232,6 +233,7 @@ export function createStreamScreenMethods04() {
+           return;
+         }
+         const loadedStreams = mergeStreamItems([], this.applyAddonLogos(flattenStreams(streamResult)));
++        this.unlistedTorrentCount = countUnlistedTorrentStreams(streamResult);
+         await Promise.allSettled(Array.from(pendingChunkTasks));
+         if (token !== this.loadToken) {
+           return;
+diff --git a/js/ui/screens/stream/streamScreenMethods-08-build-web-os-native-player-launch-parameters.js b/js/ui/screens/stream/streamScreenMethods-08-build-web-os-native-player-launch-parameters.js
+index 75a6667..3376762 100644
+--- a/js/ui/screens/stream/streamScreenMethods-08-build-web-os-native-player-launch-parameters.js
++++ b/js/ui/screens/stream/streamScreenMethods-08-build-web-os-native-player-launch-parameters.js
+@@ -281,7 +281,19 @@ export function createStreamScreenMethods08() {
+         `;
+     },
+     renderStableStreamEmptyState() {
+-      return `<div class="stream-route-empty" data-stream-empty hidden style="display:none">${escapeHtml(t("sources_no_streams", {}, "No streams found"))}</div>`;
++      return `<div class="stream-route-empty" data-stream-empty hidden style="display:none">${escapeHtml(this.getEmptyStreamsMessage())}</div>`;
++    },
++    // An empty list because every link was a torrent this device cannot play
++    // says so, rather than suggesting nothing was found.
++    getEmptyStreamsMessage() {
++      const torrents = Number(this.unlistedTorrentCount || 0);
++      if (torrents > 0) {
++        return (
++          `${torrents} torrent link${torrents === 1 ? " was" : "s were"} found, but torrents can't be streamed directly here. ` +
++          "Turn on a debrid service in the addon's settings (for example Torrentio with Real-Debrid or TorBox) and its links will play."
++        );
++      }
++      return t("sources_no_streams", {}, "No streams found");
+     }
+   };
+ }
+diff --git a/js/ui/screens/stream/streamScreenMethods-09-render.js b/js/ui/screens/stream/streamScreenMethods-09-render.js
+index 38d96d5..aa0d0ea 100644
+--- a/js/ui/screens/stream/streamScreenMethods-09-render.js
++++ b/js/ui/screens/stream/streamScreenMethods-09-render.js
+@@ -110,7 +110,7 @@ export function createStreamScreenMethods09() {
+       } else if (this.error) {
+         body = `<div class="stream-route-empty">${escapeHtml(this.error)}</div>`;
+       } else if (!filtered.length) {
+-        body = `<div class="stream-route-empty">${escapeHtml(t("sources_no_streams", {}, "No streams found"))}</div>`;
++        body = `<div class="stream-route-empty">${escapeHtml(this.getEmptyStreamsMessage())}</div>`;
+       }
+ 
+       const routeContent = this.autoResumeUiActive
+diff --git a/scripts/build.mjs b/scripts/build.mjs
+index be1471c..67b54e1 100644
+--- a/scripts/build.mjs
++++ b/scripts/build.mjs
+@@ -609,6 +609,7 @@ async function runBuild() {
+       cp(path.join(rootDir, "assets"), path.join(distDir, "assets"), { recursive: true }),
+       cp(path.join(rootDir, "res"), path.join(distDir, "res"), { recursive: true }),
+       cp(path.join(rootDir, "boot-guard.js"), path.join(distDir, "boot-guard.js")),
++      cp(path.join(rootDir, "ps5-boot.js"), path.join(distDir, "ps5-boot.js")),
+       cp(path.join(rootDir, "docs", "youtube-proxy.html"), path.join(distDir, "youtube-proxy.html"))
+     ]);
+     await buildI18nBundles({ rootDir, distDir });
+diff --git a/js/platform/adapters/ps5Adapter.js b/js/platform/adapters/ps5Adapter.js
+new file mode 100644
+index 0000000..d82ec1a
+--- /dev/null
++++ b/js/platform/adapters/ps5Adapter.js
+@@ -0,0 +1,62 @@
++import { isBackEvent, normalizeKeyEvent } from "../sharedKeys.js";
++import { Ps5Diagnostics } from "../ps5/ps5Diagnostics.js";
++import { Ps5Input } from "../ps5/ps5Input.js";
++
++// The PS5 browser reports Circle as Escape or Backspace depending on context.
++const PS5_BACK_CODES = [27, 8, 461, 10009];
++
++// Runs inside the PS5 system browser, so it keeps the "browser" platform name
++// for feature checks and adds console-specific input, services and fixes.
++export const ps5Adapter = {
++  name: "browser",
++  isPs5: true,
++
++  init() {
++    // Plugins run in the app's QuickJS worker; their network requests go to
++    // the nuvio-ps5 payload (see Ps5PluginService), not the browser's fetch.
++    globalThis.__NUVIO_ALLOW_BROWSER_PLUGIN_RUNTIME__ = true;
++    document.documentElement?.classList?.add("ps5-browser");
++    Ps5Diagnostics.init();
++    Ps5Input.init();
++  },
++
++  exitApp() {
++    // Inside the Nuvio app, EVO serves this page and owns the exit: closing
++    // through it releases the player and GPU before the app parks.
++    if (typeof globalThis.__evoExit === "function") {
++      globalThis.__evoExit();
++      return;
++    }
++    try {
++      globalThis.close?.();
++    } catch (_) {
++      // The system browser may refuse window.close(); the PS button still exits.
++    }
++  },
++
++  isBackEvent(event) {
++    return isBackEvent(event, PS5_BACK_CODES);
++  },
++
++  normalizeKey(event) {
++    return normalizeKeyEvent(event, PS5_BACK_CODES);
++  },
++
++  getDeviceLabel() {
++    return "PlayStation 5";
++  },
++
++  getCapabilities() {
++    return {
++      hlsJs: Boolean(globalThis.Hls?.isSupported?.()),
++      dashJs: Boolean(globalThis.dashjs?.MediaPlayer),
++      nativeVideo: true,
++      webosAvplay: false,
++      tizenAvplay: false
++    };
++  },
++
++  prepareVideoElement(videoElement) {
++    videoElement?.setAttribute?.("playsinline", "");
++  }
++};
+diff --git a/js/platform/ps5/ps5ConsoleInfo.js b/js/platform/ps5/ps5ConsoleInfo.js
+new file mode 100644
+index 0000000..50b9759
+--- /dev/null
++++ b/js/platform/ps5/ps5ConsoleInfo.js
+@@ -0,0 +1,53 @@
++import { getLatestAppUpdate } from "../../core/update/appUpdateService.js";
++import { ps5ServiceRequest } from "./ps5Service.js";
++
++// What the settings screen shows about this console. The Nuvio PS5 release is
++// the payload's version (the page, the app and the payload ship together), and
++// updates come from the Nuvio-PS5 releases rather than the TV packages.
++const PS5_LATEST_RELEASE_URL = "https://api.github.com/repos/theghostonline/Nuvio-PS5/releases/latest";
++// ps5-boot.js shifts Date.now() once the console is this far off.
++const CLOCK_CORRECTED_MS = 30 * 1000;
++
++let version = "";
++let versionPromise = null;
++
++export const Ps5ConsoleInfo = {
++  version() {
++    return version;
++  },
++
++  // Asked once per page; a failure is asked again next time.
++  loadVersion() {
++    if (!versionPromise) {
++      versionPromise = ps5ServiceRequest("/api/status", { timeoutMs: 3000 })
++        .then((status) => {
++          version = String(status?.version || "").trim();
++          return version;
++        })
++        .catch(() => {
++          versionPromise = null;
++          return "";
++        });
++    }
++    return versionPromise;
++  },
++
++  // The newer release, or null when this one is current.
++  async checkForUpdate() {
++    const current = await this.loadVersion();
++    if (!current) {
++      throw new Error("Nuvio PS5 version unavailable");
++    }
++    return getLatestAppUpdate({ currentVersion: current, releaseUrl: PS5_LATEST_RELEASE_URL });
++  },
++
++  // How far the console clock is from real time, or null before the payload
++  // has measured it.
++  clock() {
++    const offset = globalThis.__NUVIO_PS5_CLOCK_OFFSET_MS__;
++    if (typeof offset !== "number" || !Number.isFinite(offset)) {
++      return null;
++    }
++    return { offsetMs: offset, corrected: Math.abs(offset) >= CLOCK_CORRECTED_MS };
++  }
++};
+diff --git a/js/platform/ps5/ps5Diagnostics.js b/js/platform/ps5/ps5Diagnostics.js
+new file mode 100644
+index 0000000..0fd9455
+--- /dev/null
++++ b/js/platform/ps5/ps5Diagnostics.js
+@@ -0,0 +1,187 @@
++import { ps5Log } from "./ps5Service.js";
++
++const VIDEO_TYPES = [
++  'video/mp4; codecs="avc1.640028"',
++  'video/mp4; codecs="avc1.640033"',
++  'video/mp4; codecs="hvc1.1.6.L150.B0"',
++  'video/mp4; codecs="hev1.1.6.L150.B0"',
++  'video/mp4; codecs="hvc1.2.4.L153.B0"',
++  'video/mp4; codecs="av01.0.08M.08"',
++  'video/mp4; codecs="vp09.00.40.08"',
++  'video/webm; codecs="vp9"',
++  'video/webm; codecs="vp8"',
++  "video/x-matroska",
++  "video/mp2t",
++  "application/vnd.apple.mpegurl",
++  "application/x-mpegurl",
++  "application/dash+xml"
++];
++const AUDIO_TYPES = [
++  'audio/mp4; codecs="mp4a.40.2"',
++  'audio/mp4; codecs="ac-3"',
++  'audio/mp4; codecs="ec-3"',
++  'audio/mp4; codecs="dtsc"',
++  'audio/mp4; codecs="opus"',
++  'audio/mp4; codecs="flac"',
++  'audio/webm; codecs="opus"',
++  "audio/mpeg"
++];
++
++function probe(types, test) {
++  const result = {};
++  types.forEach((type) => {
++    try {
++      result[type] = test(type);
++    } catch (error) {
++      result[type] = `error: ${String(error?.message || error)}`;
++    }
++  });
++  return result;
++}
++
++function collectEnvironment() {
++  const video = document.createElement("video");
++  const MediaSourceRef = globalThis.MediaSource || globalThis.WebKitMediaSource;
++  const managedMediaSource = globalThis.ManagedMediaSource;
++  return {
++    userAgent: navigator.userAgent,
++    platform: navigator.platform,
++    language: navigator.language,
++    screen: {
++      width: screen.width,
++      height: screen.height,
++      availWidth: screen.availWidth,
++      availHeight: screen.availHeight
++    },
++    viewport: {
++      innerWidth: innerWidth,
++      innerHeight: innerHeight,
++      clientWidth: document.documentElement.clientWidth,
++      clientHeight: document.documentElement.clientHeight,
++      devicePixelRatio: globalThis.devicePixelRatio
++    },
++    features: {
++      worker: typeof Worker === "function",
++      webAssembly: typeof globalThis.WebAssembly === "object",
++      mediaSource: Boolean(MediaSourceRef),
++      managedMediaSource: Boolean(managedMediaSource),
++      fullscreen: Boolean(
++        document.documentElement.requestFullscreen ||
++        document.documentElement.webkitRequestFullscreen
++      ),
++      fullscreenEnabled: Boolean(document.fullscreenEnabled || document.webkitFullscreenEnabled),
++      gamepads: typeof navigator.getGamepads === "function",
++      pointerEvents: typeof PointerEvent === "function",
++      localStorage: (() => {
++        try {
++          localStorage.setItem("__ps5probe", "1");
++          localStorage.removeItem("__ps5probe");
++          return true;
++        } catch (_) {
++          return false;
++        }
++      })(),
++      indexedDB: typeof indexedDB === "object",
++      serviceWorker: "serviceWorker" in navigator,
++      abortController: typeof AbortController === "function",
++      textDecoder: typeof TextDecoder === "function",
++      cssGrid: CSS?.supports?.("display", "grid") === true,
++      webkitAudioContext: typeof globalThis.webkitAudioContext === "function",
++      audioContext: typeof globalThis.AudioContext === "function"
++    },
++    canPlayType: probe([...VIDEO_TYPES, ...AUDIO_TYPES], (type) => video.canPlayType(type)),
++    mseTypeSupported: MediaSourceRef?.isTypeSupported
++      ? probe([...VIDEO_TYPES, ...AUDIO_TYPES], (type) => MediaSourceRef.isTypeSupported(type))
++      : null
++  };
++}
++
++// Whether the browser path could ever be HDR / 4K on this console.
++async function probeHdrAnd4k() {
++  const result = {
++    dynamicRangeHigh: globalThis.matchMedia?.("(dynamic-range: high)")?.matches ?? null,
++    videoDynamicRangeHigh: globalThis.matchMedia?.("(video-dynamic-range: high)")?.matches ?? null,
++    colorGamutRec2020: globalThis.matchMedia?.("(color-gamut: rec2020)")?.matches ?? null,
++    colorDepth: globalThis.screen?.colorDepth ?? null,
++    decodingInfo: {}
++  };
++  const capabilities = globalThis.navigator?.mediaCapabilities;
++  if (typeof capabilities?.decodingInfo !== "function") return result;
++  const configs = {
++    hevc4kPq: {
++      contentType: 'video/mp4; codecs="hvc1.2.4.L153.B0"',
++      width: 3840, height: 2160, bitrate: 25000000, framerate: 24,
++      transferFunction: "pq", colorGamut: "rec2020", hdrMetadataType: "smpteSt2086"
++    },
++    hevc4kSdr: {
++      contentType: 'video/mp4; codecs="hvc1.1.6.L153.B0"',
++      width: 3840, height: 2160, bitrate: 25000000, framerate: 24
++    },
++    avc1080: {
++      contentType: 'video/mp4; codecs="avc1.640028"',
++      width: 1920, height: 1080, bitrate: 8000000, framerate: 24
++    }
++  };
++  for (const [name, video] of Object.entries(configs)) {
++    try {
++      const info = await capabilities.decodingInfo({ type: "media-source", video });
++      result.decodingInfo[name] = {
++        supported: info.supported,
++        smooth: info.smooth,
++        powerEfficient: info.powerEfficient
++      };
++    } catch (error) {
++      result.decodingInfo[name] = `error: ${String(error?.message || error)}`;
++    }
++  }
++  return result;
++}
++
++function hookErrors() {
++  window.addEventListener("error", (event) => {
++    ps5Log("error", "window error", {
++      message: String(event?.message || ""),
++      source: String(event?.filename || ""),
++      line: event?.lineno,
++      column: event?.colno,
++      stack: String(event?.error?.stack || "").slice(0, 1600)
++    });
++  });
++  window.addEventListener("unhandledrejection", (event) => {
++    const reason = event?.reason;
++    ps5Log("error", "unhandled rejection", {
++      message: String(reason?.message || reason || ""),
++      stack: String(reason?.stack || "").slice(0, 1600)
++    });
++  });
++}
++
++export const Ps5Diagnostics = {
++  init() {
++    hookErrors();
++    const report = () => {
++      try {
++        ps5Log("info", "environment", collectEnvironment());
++      } catch (error) {
++        ps5Log("error", "environment probe failed", { message: String(error?.message || error) });
++      }
++    };
++    report();
++    probeHdrAnd4k()
++      .then((result) => ps5Log("info", "hdr and 4k probe", result))
++      .catch((error) => ps5Log("warn", "hdr probe failed", { message: String(error?.message || error) }));
++    // Viewport size changes when the browser window goes fullscreen.
++    let resizeTimer = null;
++    window.addEventListener("resize", () => {
++      clearTimeout(resizeTimer);
++      resizeTimer = setTimeout(() => {
++        ps5Log("info", "viewport", {
++          innerWidth,
++          innerHeight,
++          devicePixelRatio: globalThis.devicePixelRatio,
++          fullscreen: Boolean(document.fullscreenElement || document.webkitFullscreenElement)
++        });
++      }, 400);
++    });
++  }
++};
+diff --git a/js/platform/ps5/ps5Input.js b/js/platform/ps5/ps5Input.js
+new file mode 100644
+index 0000000..5b0f568
+--- /dev/null
++++ b/js/platform/ps5/ps5Input.js
+@@ -0,0 +1,442 @@
++import { Router } from "../../ui/navigation/routerState.js";
++import { ps5Log } from "./ps5Service.js";
++
++// PS5 system browser input, as measured on FW 13.60:
++//  - D-pad arrives as arrow keys (keyCode 37-40, sometimes 156 with key
++//    "ArrowRight"), Circle as Escape (27).
++//  - Cross is a mouse click at the on-screen cursor (left stick), not a key.
++//  - The system keyboard sends every character as keyCode 229 ("Process").
++//  - There is no Gamepad or Fullscreen API.
++// Nuvio runs in pointer-remote mode (hover focuses, click activates). This
++// module keeps the cursor and the D-pad from fighting over focus: a D-pad
++// press switches to D-pad mode, where the cursor is ignored (no hover focus)
++// and Cross acts on the item the D-pad selected, wherever the cursor rests.
++// Moving the cursor a real distance hands control back to it (issue #2).
++// OPTIONS opens the focused item's menu, which Nuvio elsewhere puts on a long
++// OK press: Cross is a click here, so it cannot be held.
++
++const ARROW_CODES = new Set([37, 38, 39, 40, 156]);
++// A real cursor move shifts the pointer; WebKit also fires mousemove when the
++// page scrolls under a still cursor, which must not steal D-pad focus.
++const MIN_POINTER_TRAVEL_PX = 3;
++// In D-pad mode the cursor must travel this far from where it rested before
++// it takes over again, so a drifting stick or a nudge does not. Two people
++// asked for the cursor to be gone entirely because stray nudges were picking
++// the wrong item, so this is a deliberate shove rather than a knock.
++const POINTER_WAKE_PX = 140;
++// Which input the user last chose, so someone who only ever uses the D-pad
++// never sees the cursor again after their first launch.
++const POINTER_MODE_KEY = "ps5PointerMode";
++// Settings > PlayStation 5 > Left stick cursor. Off keeps the D-pad in charge
++// for good: the stick never wakes the cursor.
++const STICK_CURSOR_KEY = "ps5StickCursor";
++const DPAD_MODE_CLASS = "ps5-dpad-mode";
++const HOVER_EVENTS = [
++  "mouseover",
++  "mouseout",
++  "mouseenter",
++  "mouseleave",
++  "pointerover",
++  "pointerout",
++  "pointerenter",
++  "pointerleave"
++];
++const PRESS_EVENTS = ["mousedown", "mouseup", "pointerdown", "pointerup"];
++const MAX_LOGGED_KEYS = 60;
++// Buttons other than the D-pad, Cross and Circle are rare, and logging every
++// one is how the next unmapped button gets identified.
++const KNOWN_KEY_CODES = new Set([...ARROW_CODES, 8, 13, 27, 229]);
++const MAX_LOGGED_OTHER_KEYS = 200;
++// OPTIONS, as the PS5 browser reports it.
++const MENU_KEY_CODES = new Set([93, 114]);
++const MENU_KEY_NAMES = new Set(["ContextMenu", "F3"]);
++// The screens open their item menu once OK has been held this long (650 ms
++// everywhere); the synthetic press reports a hold comfortably past it.
++const MENU_HOLD_MS = 1000;
++// The screen predicates that say "OK held on this node opens a menu". Enter
++// is only sent to those nodes: on anything else it would activate it.
++const HOLD_TARGET_TESTS = [
++  "isHomeHoldTarget",
++  "isContinueWatchingHoldTarget",
++  "isPosterHoldTarget",
++  "isEpisodeHoldTarget",
++  "isSeasonHoldTarget",
++  "isHeroHoldTarget",
++  "canHoldManageProfile"
++];
++
++// How long a D-pad press takes to reach the screen, per route, reported to
++// the service log once a minute: the console's browser runs without a JIT,
++// so this is the number that says where the UI feels slow.
++const LATENCY_REPORT_MS = 60000;
++const latency = { samples: {}, timer: null };
++
++function recordLatency(startedAt) {
++  const route = String(Router.getCurrent?.() || "unknown");
++  requestAnimationFrame(() =>
++    requestAnimationFrame(() => {
++      const list = latency.samples[route] || (latency.samples[route] = []);
++      if (list.length < 500) list.push(performance.now() - startedAt);
++    })
++  );
++  if (!latency.timer) latency.timer = setTimeout(reportLatency, LATENCY_REPORT_MS);
++}
++
++function reportLatency() {
++  latency.timer = null;
++  Object.entries(latency.samples).forEach(([route, list]) => {
++    if (!list.length) return;
++    const sorted = list.slice().sort((a, b) => a - b);
++    const at = (q) => Math.round(sorted[Math.min(sorted.length - 1, Math.floor(q * sorted.length))]);
++    ps5Log("info", "input latency", { route, presses: sorted.length, p50: at(0.5), p95: at(0.95), max: at(1) });
++  });
++  latency.samples = {};
++}
++
++const state = {
++  initialized: false,
++  // Hidden until the stick is moved: the D-pad is the primary control on a
++  // console, and the cursor only exists because the system browser draws it.
++  dpadMode: true,
++  anchorX: null,
++  anchorY: null,
++  lastPointerX: null,
++  lastPointerY: null,
++  redirectClick: false,
++  stickCursor: true,
++  loggedKeys: 0,
++  loggedOtherKeys: 0
++};
++
++function isEditable(target) {
++  const tag = String(target?.tagName || "").toUpperCase();
++  return Boolean(target?.isContentEditable || tag === "INPUT" || tag === "TEXTAREA" || tag === "SELECT");
++}
++
++// The text field a D-pad selection stands for: the node itself, or the input
++// inside it (the search row focuses a wrapper around #searchInput).
++function editableWithin(node) {
++  if (!node) return null;
++  if (isEditable(node)) return node;
++  return node.querySelector?.("input, textarea, [contenteditable]") || null;
++}
++
++// A dialog's buttons take focus without being .focusable, and while one is up
++// it is the only thing Cross may act on.
++const DIALOG_SELECTOR = ".nuvio-dialog-backdrop";
++
++function focusedNode() {
++  const active = document.activeElement;
++  const dialog = document.querySelector(DIALOG_SELECTOR);
++  if (dialog) {
++    if (active && dialog.contains(active) && active !== dialog) return active;
++    return dialog.querySelector(".focused") || null;
++  }
++  if (active && active !== document.body && active.classList?.contains("focusable")) {
++    return active;
++  }
++  return document.querySelector(".focusable.focused") || null;
++}
++
++// The console raises its keyboard when a text field *gains* focus inside a
++// real button press. Screens focus their field themselves when they open or
++// re-render (search does after every result), and focus() on a field that
++// already has focus changes nothing: no keyboard, however often Cross is
++// pressed. So inside the press the field gives focus up and takes it back.
++// `ps5Refocus` tells blur listeners (search runs on blur) it is not leaving.
++function refocusField(field) {
++  if (document.activeElement === field) {
++    field.ps5Refocus = true;
++    try {
++      field.blur();
++    } finally {
++      field.ps5Refocus = false;
++    }
++  }
++  field.focus();
++}
++
++function pointerPosition(event) {
++  return {
++    x: Number(event.screenX ?? event.clientX),
++    y: Number(event.screenY ?? event.clientY)
++  };
++}
++
++function setDpadMode(enabled) {
++  state.dpadMode = enabled;
++  state.redirectClick = false;
++  if (enabled) {
++    state.anchorX = state.lastPointerX;
++    state.anchorY = state.lastPointerY;
++  }
++  document.documentElement?.classList?.toggle(DPAD_MODE_CLASS, enabled);
++  try {
++    globalThis.localStorage?.setItem(POINTER_MODE_KEY, enabled ? "dpad" : "cursor");
++  } catch {
++    /* no storage in the browser dialog: the default applies next launch */
++  }
++}
++
++function readStored(key) {
++  try {
++    return globalThis.localStorage?.getItem(key) ?? null;
++  } catch {
++    return null;
++  }
++}
++
++function restorePointerMode() {
++  state.stickCursor = readStored(STICK_CURSOR_KEY) !== "off";
++  // Anything other than an explicit "cursor" keeps the cursor hidden.
++  setDpadMode(!state.stickCursor || readStored(POINTER_MODE_KEY) !== "cursor");
++}
++
++function swallow(event) {
++  event.preventDefault();
++  event.stopImmediatePropagation();
++}
++
++function enterEvent(type, holdMs = 0) {
++  const event = new KeyboardEvent(type, {
++    key: "Enter",
++    code: "Enter",
++    bubbles: true,
++    cancelable: true
++  });
++  Object.defineProperty(event, "keyCode", { value: 13 });
++  Object.defineProperty(event, "which", { value: 13 });
++  if (holdMs > 0) {
++    // FocusEngine reports this as the key-up's hold duration.
++    Object.defineProperty(event, "nuvioHoldMs", { value: holdMs });
++  }
++  return event;
++}
++
++function dispatchEnter(target) {
++  ["keydown", "keyup"].forEach((type) => {
++    (target || document.body).dispatchEvent(enterEvent(type));
++  });
++}
++
++function isMenuKey(event, keyCode) {
++  return MENU_KEY_CODES.has(keyCode) || MENU_KEY_NAMES.has(String(event.key || ""));
++}
++
++function isHoldTarget(screen, node) {
++  if (!screen || !node) return false;
++  return HOLD_TARGET_TESTS.some((name) => {
++    if (typeof screen[name] !== "function") return false;
++    try {
++      return Boolean(screen[name](node));
++    } catch {
++      return false;
++    }
++  });
++}
++
++function modalOpen() {
++  return Boolean(document.body?.classList?.contains("nuvio-modal-open"));
++}
++
++// A menu ignores OK until the press that opened it is released, or that press
++// would also pick an option, and the screen behind it does the same after it
++// closes. OPTIONS has no OK release to give, so one is handed to each: to the
++// menu on window (dialogs listen there; the screens never do), and to the
++// screen by clearing its latch once the menu closes, since the focus engine
++// passes no keys to a screen while a menu is up.
++function releaseHeldEnter(screen) {
++  const body = document.body;
++  if (!body || typeof MutationObserver !== "function") return;
++  let opened = false;
++  const observer = new MutationObserver(check);
++  const giveUp = setTimeout(() => {
++    if (!opened) observer.disconnect();
++  }, 2000);
++  function check() {
++    if (!opened && modalOpen()) {
++      opened = true;
++      clearTimeout(giveUp);
++      window.dispatchEvent(enterEvent("keyup"));
++    } else if (opened && !modalOpen()) {
++      observer.disconnect();
++      if (screen?.suppressHoldMenuEnterUntilKeyUp) screen.suppressHoldMenuEnterUntilKeyUp = false;
++    }
++  }
++  observer.observe(body, { attributes: true, attributeFilter: ["class"] });
++  check();
++}
++
++// OPTIONS: hold OK on the focused item, which is what opens its menu.
++function openItemMenu() {
++  if (modalOpen()) return;
++  const focused = focusedNode();
++  const screen = Router.getCurrentScreen?.();
++  if (!isHoldTarget(screen, focused)) return;
++  focused.dispatchEvent(enterEvent("keydown"));
++  focused.dispatchEvent(enterEvent("keyup", MENU_HOLD_MS));
++  releaseHeldEnter(screen);
++}
++
++// True when Cross, pressed in D-pad mode on `target`, should activate the
++// D-pad selection instead of what lies under the cursor.
++function shouldRedirect(target) {
++  if (!state.dpadMode || isEditable(target)) return false;
++  const focused = focusedNode();
++  return Boolean(focused && !focused.contains(target));
++}
++
++function onKey(event) {
++  if (!event.isTrusted) return;
++  const keyCode = Number(event.keyCode || event.which || 0);
++
++  // System keyboard input belongs to the text field, not to navigation.
++  if (keyCode === 229 && isEditable(event.target)) {
++    event.stopImmediatePropagation();
++    return;
++  }
++
++  if (isMenuKey(event, keyCode)) {
++    swallow(event);
++    if (event.type === "keydown" && !event.repeat) {
++      ps5Log("info", "key menu", { key: event.key, keyCode });
++      openItemMenu();
++    }
++    return;
++  }
++
++  if (event.type !== "keydown") return;
++  if (ARROW_CODES.has(keyCode) || String(event.key || "").startsWith("Arrow")) {
++    setDpadMode(true);
++    recordLatency(performance.now());
++  }
++  const known = KNOWN_KEY_CODES.has(keyCode);
++  if (known ? state.loggedKeys < MAX_LOGGED_KEYS : state.loggedOtherKeys < MAX_LOGGED_OTHER_KEYS) {
++    if (known) state.loggedKeys += 1;
++    else state.loggedOtherKeys += 1;
++    ps5Log("info", "key", { key: event.key, code: event.code, keyCode, repeat: event.repeat });
++  }
++}
++
++function onPointerMove(event) {
++  if (!event.isTrusted) return;
++  const { x, y } = pointerPosition(event);
++  const moved =
++    state.lastPointerX === null ||
++    Math.abs(x - state.lastPointerX) >= MIN_POINTER_TRAVEL_PX ||
++    Math.abs(y - state.lastPointerY) >= MIN_POINTER_TRAVEL_PX;
++  if (moved) {
++    state.lastPointerX = x;
++    state.lastPointerY = y;
++  }
++  if (state.dpadMode) {
++    if (!state.stickCursor) {
++      event.stopImmediatePropagation();
++      return;
++    }
++    if (state.anchorX === null) {
++      state.anchorX = x;
++      state.anchorY = y;
++    }
++    if (Math.hypot(x - state.anchorX, y - state.anchorY) < POINTER_WAKE_PX) {
++      event.stopImmediatePropagation();
++      return;
++    }
++    setDpadMode(false);
++    return;
++  }
++  if (!moved) {
++    // Scroll-induced synthetic move: hide it from the focus engine.
++    event.stopImmediatePropagation();
++  }
++}
++
++function onHover(event) {
++  if (!event.isTrusted || !state.dpadMode) return;
++  // A text field is the one thing the cursor may still reach in D-pad mode:
++  // clicking it is how the keyboard is raised.
++  if (editableWithin(event.target)) return;
++  event.stopImmediatePropagation();
++}
++
++function onPress(event) {
++  if (!event.isTrusted) return;
++  // Cursor on a field that already has focus: let go of it first, so the
++  // press's own focus is a change and raises the keyboard (see refocusField).
++  if ((event.type === "mousedown" || event.type === "pointerdown") && isEditable(event.target) &&
++      document.activeElement === event.target && !shouldRedirect(event.target)) {
++    event.target.ps5Refocus = true;
++    try {
++      event.target.blur();
++    } finally {
++      event.target.ps5Refocus = false;
++    }
++  }
++  if (!state.dpadMode) return;
++  if (event.type === "mousedown" || event.type === "pointerdown") {
++    state.redirectClick = shouldRedirect(event.target);
++    if (!state.redirectClick && isEditable(event.target) && state.stickCursor) {
++      setDpadMode(false);
++    }
++  }
++  // The press must not move focus to the item under the cursor.
++  if (state.redirectClick) swallow(event);
++}
++
++function onClick(event) {
++  if (!event.isTrusted) return;
++  const redirect = state.redirectClick || shouldRedirect(event.target);
++  state.redirectClick = false;
++  if (!redirect) return;
++  swallow(event);
++  const focused = focusedNode();
++  // The console's on-screen keyboard only comes up when the field is focused
++  // inside a trusted user gesture. A synthetic Enter is not one, so the
++  // search box would focus silently with no way to type into it.
++  const field = editableWithin(focused);
++  if (field) {
++    refocusField(field);
++    if (typeof field.setSelectionRange === "function" && field.value) {
++      const end = field.value.length;
++      try {
++        field.setSelectionRange(end, end);
++      } catch {
++        /* setSelectionRange throws on input types that have no selection */
++      }
++    }
++    if (state.stickCursor) setDpadMode(false);
++    return;
++  }
++  dispatchEnter(focused);
++}
++
++export const Ps5Input = {
++  init() {
++    if (state.initialized) return;
++    state.initialized = true;
++    restorePointerMode();
++    // Registered before FocusEngine.init(), so these capture listeners run first.
++    document.addEventListener("keydown", onKey, true);
++    document.addEventListener("keyup", onKey, true);
++    document.addEventListener("keypress", onKey, true);
++    document.addEventListener("mousemove", onPointerMove, true);
++    document.addEventListener("pointermove", onPointerMove, true);
++    HOVER_EVENTS.forEach((type) => document.addEventListener(type, onHover, true));
++    PRESS_EVENTS.forEach((type) => document.addEventListener(type, onPress, true));
++    document.addEventListener("click", onClick, true);
++  },
++
++  isStickCursorEnabled() {
++    return state.stickCursor;
++  },
++
++  setStickCursorEnabled(enabled) {
++    state.stickCursor = Boolean(enabled);
++    try {
++      globalThis.localStorage?.setItem(STICK_CURSOR_KEY, state.stickCursor ? "on" : "off");
++    } catch {
++      /* no storage: applies until the page reloads */
++    }
++    if (!state.stickCursor) setDpadMode(true);
++  }
++};
+diff --git a/js/platform/ps5/ps5NativePlayer.js b/js/platform/ps5/ps5NativePlayer.js
+new file mode 100644
+index 0000000..bdd96ee
+--- /dev/null
++++ b/js/platform/ps5/ps5NativePlayer.js
+@@ -0,0 +1,77 @@
++import { Platform } from "../index.js";
++import { ps5Log, ps5ServiceRequest } from "./ps5Service.js";
++
++// The Nuvio Player: the PS5 app's built-in native player (hardware HEVC/H.264
++// up to 4K, HDR10/HLG output, Matroska, TrueHD/DTS-HD/E-AC-3 as multichannel
++// PCM, libass subtitles), with Nuvio's player interface drawn natively over
++// the picture. The browser cannot show native video under this page, so a
++// stream is handed to the app through the nuvio-ps5 payload: the app closes
++// this page, plays it, and opens Nuvio again afterwards, where
++// takeReturn() picks the session up (progress, next episode, back to the
++// screen the viewer came from).
++export const Ps5NativePlayer = {
++  available: null,
++
++  // True when the Nuvio app is polling for streams, i.e. this page is running
++  // inside it rather than in the plain PS5 browser. Asked once per page.
++  async isAvailable() {
++    if (!Platform.isPS5()) return false;
++    if (this.available !== null) return this.available;
++    try {
++      const status = await ps5ServiceRequest("/api/player/status", { timeoutMs: 3000 });
++      this.available = Boolean(status?.nativePlayer);
++    } catch (_) {
++      this.available = false;
++    }
++    return this.available;
++  },
++
++  // Hands a playback request (see the player screen's buildPs5NativeRequest)
++  // to the app. Resolves once the payload has queued it.
++  async play(request) {
++    const result = await ps5ServiceRequest("/api/player/play", {
++      method: "POST",
++      body: request,
++      timeoutMs: 8000
++    });
++    ps5Log("info", "native player: queued", {
++      id: result?.id,
++      startPosition: request?.startPosition,
++      sources: Array.isArray(request?.sources) ? request.sources.length : 0,
++      subtitleRequests: Array.isArray(request?.subtitleRequests) ? request.subtitleRequests.length : 0
++    });
++    return result;
++  },
++
++  // After Nuvio reopens: the finished playback with the context the page
++  // sent along (route stack, player params, profile), or null.
++  async takeReturn() {
++    if (!Platform.isPS5()) return null;
++    try {
++      const result = await ps5ServiceRequest("/api/player/result", { timeoutMs: 3000 });
++      if (!result || typeof result !== "object" || !result.state) return null;
++      const context = result.context && typeof result.context === "object" ? result.context : null;
++      ps5Log("info", "native player: returned", {
++        state: result.state,
++        position: result.position,
++        duration: result.duration,
++        action: result.action?.type || null,
++        hasContext: Boolean(context?.playerParams)
++      });
++      if (!context?.playerParams) return null;
++      const { context: _context, ...rest } = result;
++      return { result: rest, context };
++    } catch (_) {
++      return null;
++    }
++  }
++};
++
++// A JSON copy (plain data only), or null when the value cannot be copied.
++export function plainCopy(value) {
++  try {
++    return JSON.parse(JSON.stringify(value));
++  } catch (_) {
++    return null;
++  }
++}
+diff --git a/js/platform/ps5/ps5PluginService.js b/js/platform/ps5/ps5PluginService.js
+new file mode 100644
+index 0000000..3540cd6
+--- /dev/null
++++ b/js/platform/ps5/ps5PluginService.js
+@@ -0,0 +1,48 @@
++import { ps5ServiceRequest } from "./ps5Service.js";
++
++const PROBE_TIMEOUT_MS = 2500;
++
++// Same routes and payloads as services/plugin-http.cjs, served natively by the
++// nuvio-ps5 payload under /plugin/ so provider requests escape browser CORS.
++export const Ps5PluginService = {
++  isAvailable() {
++    return true;
++  },
++
++  async health() {
++    return ps5ServiceRequest("/plugin/health", { timeoutMs: PROBE_TIMEOUT_MS });
++  },
++
++  capabilities() {
++    return ps5ServiceRequest("/plugin/capabilities", { timeoutMs: PROBE_TIMEOUT_MS });
++  },
++
++  diagnostics() {
++    return ps5ServiceRequest("/plugin/diagnostics", { timeoutMs: PROBE_TIMEOUT_MS });
++  },
++
++  fetch(payload, { timeoutMs = 30000, signal } = {}) {
++    return ps5ServiceRequest("/plugin/fetch", {
++      method: "POST",
++      body: payload,
++      timeoutMs,
++      signal
++    });
++  },
++
++  cancel(payload) {
++    return ps5ServiceRequest("/plugin/cancel", {
++      method: "POST",
++      body: payload,
++      timeoutMs: 2000
++    }).catch(() => false);
++  },
++
++  clearCache() {
++    return ps5ServiceRequest("/plugin/cache/clear", {
++      method: "POST",
++      body: {},
++      timeoutMs: 5000
++    });
++  }
++};
+diff --git a/js/platform/ps5/ps5Remux.js b/js/platform/ps5/ps5Remux.js
+new file mode 100644
+index 0000000..bdc65dc
+--- /dev/null
++++ b/js/platform/ps5/ps5Remux.js
+@@ -0,0 +1,54 @@
++import { Platform } from "../index.js";
++import { ps5Log, ps5ServiceRequest } from "./ps5Service.js";
++import { getPs5ServiceBaseUrl } from "./ps5Service.js";
++
++// The PS5 browser plays H.264/HEVC with AAC/AC-3/E-AC-3 through MSE but not
++// Matroska, DTS, TrueHD, FLAC or Opus. The nuvio-ps5 payload repackages a
++// direct file as HLS (fMP4 segments cut on keyframes) that hls.js can play.
++export const Ps5Remux = {
++  // Inside the EVO-hosted Nuvio app, EVO's hook takes the original stream URL
++  // to its hardware player, so the browser path must not be repackaged.
++  isNativePlayerHost() {
++    return Boolean(globalThis.__evoHook);
++  },
++
++  shouldRemux(sourceType, { isHls = false, isDash = false } = {}) {
++    if (!Platform.isPS5() || this.isNativePlayerHost()) return false;
++    if (isHls || isDash) return false;
++    return !/^application\/(vnd\.apple\.mpegurl|x-mpegurl|dash\+xml)/i.test(String(sourceType || ""));
++  },
++
++  async open(url, requestHeaders = {}) {
++    try {
++      const result = await ps5ServiceRequest("/api/stream/open", {
++        method: "POST",
++        body: { url, headers: requestHeaders || {} },
++        timeoutMs: 45000
++      });
++      ps5Log("info", "remux session", {
++        id: result.id,
++        duration: result.duration,
++        segments: result.segments,
++        video: result.video,
++        audio: result.audio,
++        audioConverted: result.audioConverted
++      });
++      return {
++        id: result.id,
++        playlistUrl: `${getPs5ServiceBaseUrl()}${result.playlist}`,
++        duration: Number(result.duration || 0)
++      };
++    } catch (error) {
++      const message = String(error?.message || error);
++      ps5Log("warn", "remux unavailable", { message });
++      return { error: message };
++    }
++  },
++
++  close(id) {
++    if (!id) return;
++    ps5ServiceRequest("/api/stream/close", { method: "POST", body: { id }, timeoutMs: 3000 }).catch(
++      () => {}
++    );
++  }
++};
+diff --git a/js/platform/ps5/ps5Service.js b/js/platform/ps5/ps5Service.js
+new file mode 100644
+index 0000000..79dc703
+--- /dev/null
++++ b/js/platform/ps5/ps5Service.js
+@@ -0,0 +1,70 @@
++// The nuvio-ps5 payload serves this app and its native PS5 services from one
++// loopback origin, so every request below is same-origin and needs no CORS.
++export const PS5_SERVICE_PORT = 17600;
++
++export function isPs5UserAgent() {
++  const userAgent = String(globalThis.navigator?.userAgent || "");
++  const search = String(globalThis.location?.search || "").toLowerCase();
++  return /PlayStation 5/i.test(userAgent) || search.includes("platform=ps5");
++}
++
++export function getPs5ServiceBaseUrl() {
++  const location = globalThis.location;
++  if (
++    location &&
++    /^https?:$/.test(location.protocol) &&
++    Number(location.port) === PS5_SERVICE_PORT
++  ) {
++    return location.origin;
++  }
++  return `http://127.0.0.1:${PS5_SERVICE_PORT}`;
++}
++
++export async function ps5ServiceRequest(
++  path,
++  { method = "GET", body, timeoutMs = 30000, signal } = {}
++) {
++  const controller = typeof AbortController === "function" ? new AbortController() : null;
++  const abort = () => controller?.abort();
++  signal?.addEventListener?.("abort", abort, { once: true });
++  const timer = setTimeout(abort, timeoutMs);
++  try {
++    const response = await fetch(`${getPs5ServiceBaseUrl()}${path}`, {
++      method,
++      headers: body === undefined ? undefined : { "Content-Type": "application/json" },
++      body: body === undefined ? undefined : JSON.stringify(body),
++      cache: "no-store",
++      signal: controller?.signal
++    });
++    const result = await response.json().catch(() => ({}));
++    if (!response.ok || result.returnValue === false) {
++      throw new Error(result.errorText || `PS5 service HTTP ${response.status}`);
++    }
++    return result;
++  } finally {
++    clearTimeout(timer);
++    signal?.removeEventListener?.("abort", abort);
++  }
++}
++
++// Fire-and-forget line for /data/nuvio/nuvio.log on the console. Used for
++// on-device diagnostics, so it must never throw or block the UI.
++export function ps5Log(level, message, details) {
++  try {
++    const line = JSON.stringify({
++      t: Date.now(),
++      level: String(level || "info"),
++      message: String(message || ""),
++      details: details === undefined ? undefined : details
++    });
++    fetch(`${getPs5ServiceBaseUrl()}/api/log`, {
++      method: "POST",
++      headers: { "Content-Type": "application/json" },
++      body: line,
++      cache: "no-store",
++      keepalive: true
++    }).catch(() => {});
++  } catch (_) {
++    // Logging is best effort.
++  }
++}
+diff --git a/js/ui/screens/settings/settingsScreenPs5Section.js b/js/ui/screens/settings/settingsScreenPs5Section.js
+new file mode 100644
+index 0000000..cf8e9bb
+--- /dev/null
++++ b/js/ui/screens/settings/settingsScreenPs5Section.js
+@@ -0,0 +1,214 @@
++/* eslint-disable no-unused-vars */
++import * as internals from "./settingsScreenContext.js";
++import { Ps5Input } from "../../../platform/ps5/ps5Input.js";
++import { Ps5ConsoleInfo } from "../../../platform/ps5/ps5ConsoleInfo.js";
++import { showAppUpdatePrompt } from "../../components/appUpdatePrompt.js";
++
++// Settings > PlayStation 5: what is different about Nuvio on the console. The
++// player rows state what the native player does on its own, so nobody hunts
++// for a switch that does not exist (HDR, for one, needs none).
++
++const CONTROLLER_GUIDE = [
++  { group: "ps5_guide_browsing", groupLabel: "Browsing", rows: [
++    ["ps5_guide_dpad", "D-pad", "ps5_guide_dpad_does", "Move between items"],
++    ["ps5_guide_cross", "Cross", "ps5_guide_cross_does", "Select"],
++    ["ps5_guide_circle", "Circle", "ps5_guide_circle_does", "Back"],
++    ["ps5_guide_search", "Cross on the search box", "ps5_guide_search_does", "Keyboard; results update as you type"],
++    ["ps5_guide_options", "OPTIONS", "ps5_guide_options_does", "Item menu: details, start over, remove, mark watched"],
++    ["ps5_guide_stick", "Left stick", "ps5_guide_stick_does", "Cursor (when Left stick cursor is on)"]
++  ] },
++  { group: "ps5_guide_player", groupLabel: "In the player", rows: [
++    ["ps5_guide_cross", "Cross", "ps5_guide_player_cross_does", "Play / pause"],
++    ["ps5_guide_dpad_lr", "D-pad left / right", "ps5_guide_player_seek_does", "Seek"],
++    ["ps5_guide_l1r1", "L1 / R1", "ps5_guide_player_l1r1_does", "Back / forward 10 seconds"],
++    ["ps5_guide_l2r2", "L2 / R2", "ps5_guide_player_l2r2_does", "Back / forward 1 minute"],
++    ["ps5_guide_triangle", "Triangle", "ps5_guide_player_triangle_does", "Subtitles"],
++    ["ps5_guide_square", "Square", "ps5_guide_player_square_does", "Audio"],
++    ["ps5_guide_options", "OPTIONS", "ps5_guide_player_options_does", "Show or hide the controls"],
++    ["ps5_guide_circle", "Circle", "ps5_guide_player_circle_does", "Hide the controls, then stop"]
++  ] }
++];
++
++function formatClockOffset(offsetMs) {
++  const totalMinutes = Math.round(Math.abs(offsetMs) / 60000);
++  const days = Math.floor(totalMinutes / 1440);
++  const hours = Math.floor((totalMinutes % 1440) / 60);
++  const minutes = totalMinutes % 60;
++  if (days > 0) return `${days} d ${hours} h`;
++  if (hours > 0) return `${hours} h ${minutes} min`;
++  return `${Math.max(1, minutes)} min`;
++}
++
++export function createSettingsScreenPs5Methods() {
++  const { SECTION_META, t, escapeHtml } = internals;
++
++  return {
++    // Fetched once; the section redraws when the answer arrives.
++    ensurePs5Version() {
++      if (Ps5ConsoleInfo.version()) return;
++      void Ps5ConsoleInfo.loadVersion().then((version) => {
++        if (version && this.container && ["ps5", "about"].includes(this.activeSection)) {
++          void this.render({ refreshModel: false });
++        }
++      });
++    },
++    async checkPs5ForUpdate() {
++      this.ps5UpdateStatus = t("update_checking", {}, "Checking for updates…");
++      await this.render({ refreshModel: false });
++      try {
++        const update = await Ps5ConsoleInfo.checkForUpdate();
++        this.ps5UpdateStatus = update
++          ? t("ps5_update_available", {}, `Nuvio PS5 ${update.tag} is available`)
++          : t("update_latest_version", {}, "You’re using the latest version.");
++        if (update) {
++          showAppUpdatePrompt(update, {
++            subtitle: t(
++              "ps5_update_how",
++              {},
++              "Send the new nuvio-ps5.elf to your console, or replace the copy your autoloader loads. Nuvio updates the next time it is closed."
++            )
++          });
++        }
++      } catch (_) {
++        this.ps5UpdateStatus = t("update_error_check_failed", {}, "Update check failed");
++      }
++    },
++    openPs5ControllerGuide() {
++      const groupsHtml = CONTROLLER_GUIDE.map(
++        (group) => `
++          <div class="settings-ps5-guide-group">
++            <div class="settings-ps5-guide-heading">${escapeHtml(t(group.group, {}, group.groupLabel))}</div>
++            ${group.rows
++              .map(
++                ([buttonKey, button, doesKey, does]) => `
++              <div class="settings-ps5-guide-row">
++                <span class="settings-ps5-guide-button">${escapeHtml(t(buttonKey, {}, button))}</span>
++                <span class="settings-ps5-guide-does">${escapeHtml(t(doesKey, {}, does))}</span>
++              </div>`
++              )
++              .join("")}
++          </div>`
++      ).join("");
++      this.openOptionDialog({
++        title: t("ps5_controller_guide", {}, "Controller guide"),
++        messageHtml: `<div class="settings-ps5-guide">${groupsHtml}</div>`,
++        options: [{ id: "ok", label: "OK" }],
++        selectedId: "ok",
++        returnFocusKey: "ps5:controllerGuide",
++        dialogClassName: "settings-ps5-guide-dialog",
++        onSelect: () => true
++      });
++    },
++    renderPs5Section(model) {
++      this.ensurePs5Version();
++      const noop = () => {};
++      this.actionMap.set("ps5:stickCursor", () => {
++        Ps5Input.setStickCursorEnabled(!Ps5Input.isStickCursorEnabled());
++      });
++      this.actionMap.set("ps5:controllerGuide", () => this.openPs5ControllerGuide());
++      this.actionMap.set("ps5:hdr", noop);
++      this.actionMap.set("ps5:audio", noop);
++      this.actionMap.set("ps5:torrents", () => {
++        this.setActiveSection("integration");
++        this.integrationView = "debrid";
++        this.syncNavFocusToActive();
++        this.contentFocusKey = "integration:back";
++      });
++      this.actionMap.set("ps5:version", () => this.checkPs5ForUpdate());
++      this.actionMap.set("ps5:clock", noop);
++
++      const version = Ps5ConsoleInfo.version();
++      const clock = Ps5ConsoleInfo.clock();
++      let clockValue = t("ps5_clock_unknown", {}, "Not measured");
++      let clockSubtitle = t("ps5_clock_unknown_sub", {}, "Nuvio has not been able to check the time yet.");
++      if (clock && clock.corrected) {
++        const offset = formatClockOffset(clock.offsetMs);
++        clockValue = t("ps5_clock_corrected", {}, "Corrected");
++        clockSubtitle = t(
++          "ps5_clock_corrected_sub",
++          {},
++          `The console is ${offset} ${clock.offsetMs > 0 ? "behind" : "ahead"}. Nuvio works around it, but setting the right time in Settings > System > Date and Time keeps every app happy.`
++        );
++      } else if (clock) {
++        clockValue = t("ps5_clock_ok", {}, "Correct");
++        clockSubtitle = t("ps5_clock_ok_sub", {}, "Matches real time. A wrong clock breaks sign-in and secure connections.");
++      }
++
++      const heading = (key, fallback) => `
++          <div class="settings-group-heading"><div class="settings-group-title">${escapeHtml(t(key, {}, fallback))}</div></div>`;
++
++      return `
++          ${this.renderSectionHeader(SECTION_META.find((item) => item.id === "ps5"))}
++          ${heading("ps5_group_controller", "Controller")}
++          <div class="settings-group-card"><div class="settings-stack">
++            ${this.renderToggleRow({
++              focusKey: "ps5:stickCursor",
++              title: t("ps5_stick_cursor", {}, "Left stick cursor"),
++              subtitle: t(
++                "ps5_stick_cursor_sub",
++                {},
++                "Move a cursor with the left stick. Turn it off to use only the D-pad, so a knocked stick never picks the wrong item."
++              ),
++              checked: Ps5Input.isStickCursorEnabled()
++            })}
++            ${this.renderActionRow({
++              focusKey: "ps5:controllerGuide",
++              title: t("ps5_controller_guide", {}, "Controller guide"),
++              subtitle: t("ps5_controller_guide_sub", {}, "What every button does, in Nuvio and in the player.")
++            })}
++          </div></div>
++          ${heading("ps5_group_player", "Nuvio Player")}
++          <div class="settings-group-card"><div class="settings-stack">
++            ${this.renderActionRow({
++              focusKey: "ps5:hdr",
++              title: t("ps5_hdr", {}, "HDR and Dolby Vision"),
++              subtitle: t(
++                "ps5_hdr_sub",
++                {},
++                "Nothing to turn on: HDR10 and HLG switch your TV to HDR by themselves. Dolby Vision plays its HDR10 base layer; profile 5 has none, so it is flagged on screen."
++              ),
++              value: t("ps5_automatic", {}, "Automatic"),
++              icon: null
++            })}
++            ${this.renderActionRow({
++              focusKey: "ps5:audio",
++              title: t("ps5_audio", {}, "Audio"),
++              subtitle: t(
++                "ps5_audio_sub",
++                {},
++                "TrueHD, DTS-HD MA, E-AC-3 and the rest are decoded on the console and sent as up to 7.1 PCM. Atmos and DTS:X play their 7.1 bed."
++              ),
++              value: t("ps5_audio_value", {}, "Up to 7.1"),
++              icon: null
++            })}
++            ${this.renderActionRow({
++              focusKey: "ps5:torrents",
++              title: t("ps5_torrents", {}, "Torrents"),
++              subtitle: t(
++                "ps5_torrents_sub",
++                {},
++                "The PS5 can't stream torrents itself. Connect a debrid service and an addon's torrent links play through it."
++              ),
++              value: t("ps5_torrents_value", {}, "Via debrid")
++            })}
++          </div></div>
++          ${heading("ps5_group_console", "Console")}
++          <div class="settings-group-card"><div class="settings-stack">
++            ${this.renderActionRow({
++              focusKey: "ps5:version",
++              title: "Nuvio PS5",
++              subtitle: this.ps5UpdateStatus || t("ps5_version_sub", {}, "Check for a newer release"),
++              value: version || "…"
++            })}
++            ${this.renderActionRow({
++              focusKey: "ps5:clock",
++              title: t("ps5_clock", {}, "Console clock"),
++              subtitle: clockSubtitle,
++              value: clockValue,
++              icon: null
++            })}
++          </div></div>
++        `;
++    }
++  };
++}
+diff --git a/ps5-boot.js b/ps5-boot.js
+new file mode 100644
+index 0000000..b84af48
+--- /dev/null
++++ b/ps5-boot.js
+@@ -0,0 +1,312 @@
++/*
++ * PS5 boot reporter. Loads before everything else and only activates in the
++ * PS5 browser: it streams boot stages, errors, console warnings and a periodic
++ * heartbeat to the nuvio-ps5 payload (/api/log -> /data/nuvio/nuvio.log), so
++ * startup problems on the console can be diagnosed from a PC.
++ * Plain ES5 on purpose: it must run even if the main bundle cannot.
++ */
++(function installPs5BootReporter(window, document) {
++  "use strict";
++
++  var userAgent = String((window.navigator && window.navigator.userAgent) || "");
++  var search = String((window.location && window.location.search) || "").toLowerCase();
++  if (!/PlayStation 5/i.test(userAgent) && search.indexOf("platform=ps5") === -1) {
++    return;
++  }
++
++  var startedAt = Date.now();
++  var sent = 0;
++  var MAX_LINES = 400;
++  var lastStage = "";
++
++  function post(level, message, details) {
++    if (sent >= MAX_LINES) return;
++    sent += 1;
++    try {
++      var xhr = new XMLHttpRequest();
++      xhr.open("POST", "/api/log", true);
++      xhr.setRequestHeader("Content-Type", "application/json");
++      xhr.send(
++        JSON.stringify({
++          t: Date.now(),
++          ms: Date.now() - startedAt,
++          level: level,
++          message: String(message),
++          details: details
++        })
++      );
++    } catch (_) {
++      // Best effort only.
++    }
++  }
++
++  window.__NUVIO_PS5_BOOT_LOG__ = post;
++
++  /*
++   * Page heartbeat for the app: a browser dialog that opened while the
++   * service was down stays white, and the app reopens one that never checks
++   * in. First beat as soon as this script runs, then every 5 s.
++   */
++  function pageAlive() {
++    try {
++      var xhr = new XMLHttpRequest();
++      xhr.open("POST", "/api/page/alive", true);
++      xhr.send(null);
++    } catch (_) {
++      // Best effort only.
++    }
++  }
++  pageAlive();
++  window.setInterval(pageAlive, 5000);
++
++  /*
++   * Settings persistence. The PS5 browser dialog (the full-screen launcher)
++   * opens with empty storage every time, so Nuvio's localStorage (sign-in,
++   * addons, profiles, settings) is mirrored to the payload and restored here,
++   * before any app code reads it. Values over 512 KB are caches and skipped.
++   */
++  var STORE_URL = "/api/storage";
++  var STAMP_KEY = "__nuvioPs5StoreStamp";
++  var MAX_VALUE_CHARS = 512 * 1024;
++  var lastSaved = "";
++
++  function readItems() {
++    var items = {};
++    for (var i = 0; i < localStorage.length; i += 1) {
++      var key = localStorage.key(i);
++      if (key === STAMP_KEY) continue;
++      var value = localStorage.getItem(key);
++      if (value !== null && value.length <= MAX_VALUE_CHARS) items[key] = value;
++    }
++    return items;
++  }
++
++  function restoreStorage() {
++    try {
++      var xhr = new XMLHttpRequest();
++      xhr.open("GET", STORE_URL, false);
++      xhr.send(null);
++      if (xhr.status !== 200) return;
++      var saved = JSON.parse(xhr.responseText || "{}");
++      var localStamp = Number(localStorage.getItem(STAMP_KEY) || 0);
++      var savedStamp = Number(saved.stamp || 0);
++      if (!saved.items || savedStamp <= localStamp) {
++        lastSaved = JSON.stringify(readItems());
++        return;
++      }
++      localStorage.clear();
++      var count = 0;
++      for (var key in saved.items) {
++        if (Object.prototype.hasOwnProperty.call(saved.items, key)) {
++          localStorage.setItem(key, String(saved.items[key]));
++          count += 1;
++        }
++      }
++      localStorage.setItem(STAMP_KEY, String(savedStamp));
++      lastSaved = JSON.stringify(readItems());
++      post("info", "storage restored", { keys: count, stamp: savedStamp });
++    } catch (error) {
++      post("warn", "storage restore failed", { message: String((error && error.message) || error) });
++    }
++  }
++
++  function saveStorage(synchronous) {
++    try {
++      var serialized = JSON.stringify(readItems());
++      if (serialized === lastSaved) return;
++      var stamp = Date.now();
++      localStorage.setItem(STAMP_KEY, String(stamp));
++      var xhr = new XMLHttpRequest();
++      xhr.open("POST", STORE_URL, !synchronous);
++      xhr.setRequestHeader("Content-Type", "application/json");
++      xhr.send('{"stamp":' + stamp + ',"items":' + serialized + "}");
++      lastSaved = serialized;
++    } catch (_) {
++      // Retried on the next interval.
++    }
++  }
++
++  // Inside the Nuvio app the page comes through EVO's loopback proxy (another
++  // port); the relative URL still reaches the payload, so both share one store.
++  if (String(window.location.port) === "17600" || window.__evoHook) {
++    restoreStorage();
++    window.setInterval(function periodicSave() {
++      saveStorage(false);
++    }, 4000);
++    window.addEventListener("pagehide", function saveOnHide() {
++      saveStorage(true);
++    });
++    document.addEventListener("visibilitychange", function saveWhenHidden() {
++      if (document.visibilityState === "hidden") saveStorage(true);
++    });
++  }
++  /*
++   * Console clock correction. A jailbroken PS5 kept off PSN often has a wrong
++   * clock, and Nuvio compares server expiry times with Date.now(): a console a
++   * few minutes ahead saw every sign-in QR code as already expired (issue #1).
++   * The payload measures the real time (/api/time); Date.now() is shifted by
++   * that offset before the app runs. Asked once synchronously (the payload
++   * answers from memory), then again until the payload has a measurement.
++   */
++  (function correctClock() {
++    var applied = false;
++    var tries = 0;
++    var realNow = Date.now;
++    function apply(text) {
++      var info;
++      try {
++        info = JSON.parse(text);
++      } catch (_) {
++        return false;
++      }
++      if (!info || info.known !== true) return false;
++      var offset = Number(info.offsetMs);
++      if (!isFinite(offset)) return true;
++      window.__NUVIO_PS5_CLOCK_OFFSET_MS__ = offset;
++      if (Math.abs(offset) >= 30000 && !applied) {
++        applied = true;
++        Date.now = function nowCorrected() {
++          return realNow.call(Date) + offset;
++        };
++        post("warn", "clock corrected", { offsetSeconds: Math.round(offset / 1000), source: info.source });
++      }
++      return true;
++    }
++    function ask(sync) {
++      try {
++        var xhr = new XMLHttpRequest();
++        xhr.open("GET", "/api/time", !sync);
++        if (!sync) {
++          xhr.onload = function onTime() {
++            if (!apply(xhr.responseText) && ++tries < 30) window.setTimeout(function again() { ask(false); }, 3000);
++          };
++        }
++        xhr.send(null);
++        if (sync) return apply(xhr.responseText);
++      } catch (_) {
++        return true;
++      }
++      return true;
++    }
++    if (!ask(true)) window.setTimeout(function later() { ask(false); }, 3000);
++  })();
++
++  post("info", "boot reporter start", {
++    href: String(window.location && window.location.href),
++    userAgent: userAgent,
++    innerWidth: window.innerWidth,
++    innerHeight: window.innerHeight,
++    devicePixelRatio: window.devicePixelRatio
++  });
++
++  window.addEventListener(
++    "error",
++    function onError(event) {
++      var target = event && event.target;
++      if (target && target !== window && (target.src || target.href)) {
++        post("error", "resource failed", { url: String(target.src || target.href) });
++        return;
++      }
++      post("error", "script error", {
++        message: String((event && event.message) || ""),
++        source: String((event && event.filename) || ""),
++        line: event && event.lineno,
++        column: event && event.colno,
++        stack: String((event && event.error && event.error.stack) || "").slice(0, 2000)
++      });
++    },
++    true
++  );
++
++  window.addEventListener("unhandledrejection", function onRejection(event) {
++    var reason = event && event.reason;
++    post("error", "unhandled rejection", {
++      message: String((reason && reason.message) || reason || ""),
++      stack: String((reason && reason.stack) || "").slice(0, 2000)
++    });
++  });
++
++  ["error", "warn"].forEach(function wrapConsole(level) {
++    var original = window.console && window.console[level];
++    if (typeof original !== "function") return;
++    window.console[level] = function forwardConsole() {
++      var parts = [];
++      for (var i = 0; i < arguments.length; i += 1) {
++        var value = arguments[i];
++        try {
++          // Errors (and DOMExceptions such as AbortError, which have no
++          // stack and stringify to {}) are logged by name and message.
++          var described =
++            value && typeof value === "object" && (value.message || value.name)
++              ? String(value.name || "Error") + ": " + String(value.message || "") +
++                (value.status ? " (HTTP " + value.status + ")" : "") +
++                (value.stack ? " " + String(value.stack).split("\n")[0] : "")
++              : null;
++          parts.push(
++            described !== null
++              ? described
++              : typeof value === "object"
++                ? JSON.stringify(value)
++                : String(value)
++          );
++        } catch (_) {
++          parts.push(String(value));
++        }
++      }
++      post(level, "console." + level, { text: parts.join(" ").slice(0, 2000) });
++      return original.apply(this, arguments);
++    };
++  });
++
++  // Wrap the boot guard's stage() once boot-guard.js has installed it.
++  var stageHookTimer = window.setInterval(function hookBootGuard() {
++    var guard = window.NuvioBootGuard;
++    if (!guard || guard.__ps5Hooked) return;
++    guard.__ps5Hooked = true;
++    window.clearInterval(stageHookTimer);
++    var originalStage = guard.stage;
++    guard.stage = function reportStage(name) {
++      if (name && name !== lastStage) {
++        lastStage = String(name);
++        post("info", "boot stage", { stage: lastStage });
++      }
++      return originalStage.apply(guard, arguments);
++    };
++    var originalReady = guard.ready;
++    guard.ready = function reportReady() {
++      post("info", "boot ready", {});
++      return originalReady.apply(guard, arguments);
++    };
++    var originalFail = guard.fail;
++    guard.fail = function reportFail(message, details, code) {
++      post("error", "boot failed", {
++        message: String(message),
++        details: String(details || "").slice(0, 2000),
++        code: code
++      });
++      return originalFail.apply(guard, arguments);
++    };
++  }, 5);
++
++  var beats = 0;
++  var heartbeat = window.setInterval(function reportHeartbeat() {
++    beats += 1;
++    var guard = window.NuvioBootGuard;
++    var active = document.activeElement;
++    post("info", "heartbeat", {
++      readyState: document.readyState,
++      bootActive: Boolean(guard && guard.isActive && guard.isActive()),
++      lastStage: lastStage,
++      hash: String(window.location.hash || ""),
++      bodyClass: String((document.body && document.body.className) || "").slice(0, 200),
++      nodes: document.getElementsByTagName("*").length,
++      active: active
++        ? String(active.tagName) + "#" + String(active.id || "") + "." + String(active.className || "").slice(0, 80)
++        : "",
++      fullscreen: Boolean(document.fullscreenElement || document.webkitFullscreenElement),
++      innerWidth: window.innerWidth,
++      innerHeight: window.innerHeight
++    });
++    if (beats >= 30) window.clearInterval(heartbeat);
++  }, 10000);
++})(window, document);
+diff --git a/ps5-keytest.html b/ps5-keytest.html
+new file mode 100644
+index 0000000..8297cd3
+--- /dev/null
++++ b/ps5-keytest.html
+@@ -0,0 +1,114 @@
++<!doctype html>
++<html lang="en">
++  <head>
++    <meta charset="UTF-8" />
++    <title>Nuvio PS5 controller test</title>
++    <style>
++      :root { color-scheme: dark; }
++      html, body { margin: 0; height: 100%; background: #0d0e12; color: #f2f2f5; font: 28px/1.35 system-ui, sans-serif; }
++      main { display: flex; flex-direction: column; align-items: center; justify-content: center; height: 100%; gap: 24px; text-align: center; }
++      #step { font-size: 22px; color: #9aa0ad; }
++      #prompt { font-size: 48px; font-weight: 700; }
++      #seen { font-size: 22px; color: #7dd3fc; min-height: 1.4em; }
++      #done { display: none; font-size: 30px; color: #86efac; }
++      .hint { font-size: 18px; color: #6b7280; max-width: 70%; }
++    </style>
++  </head>
++  <body>
++    <main>
++      <div id="step"></div>
++      <div id="prompt">Loading…</div>
++      <div id="seen"></div>
++      <div id="done">All done. Thank you! You can close this page (PS button).</div>
++      <div class="hint">Press only the button shown. Each step moves on after the press, or after 7 seconds if nothing arrives. Do not press Triangle, OPTIONS, L3 or R3: the browser uses them itself.</div>
++    </main>
++    <script>
++      (function () {
++        var steps = [
++          "Cross (X)", "Circle (O)", "Square", "L1", "R1", "L2", "R2",
++          "D-pad UP", "D-pad DOWN", "D-pad LEFT", "D-pad RIGHT",
++          "Left stick: push RIGHT then let go", "Right stick: push DOWN then let go",
++          "Touchpad: press it", "CREATE button (left of touchpad)"
++        ];
++        var index = -1;
++        var timer = null;
++        var events = [];
++        var startedAt = Date.now();
++
++        function log(message, details) {
++          try {
++            var xhr = new XMLHttpRequest();
++            xhr.open("POST", "/api/log", true);
++            xhr.setRequestHeader("Content-Type", "application/json");
++            xhr.send(JSON.stringify({ t: Date.now(), level: "info", message: message, details: details }));
++          } catch (_) {}
++        }
++
++        function describe(event) {
++          var d = { type: event.type, ms: Date.now() - startedAt };
++          if (event.type.indexOf("key") === 0) {
++            d.key = event.key; d.code = event.code; d.keyCode = event.keyCode; d.which = event.which;
++            d.location = event.location; d.repeat = event.repeat;
++          } else if (event.type === "wheel") {
++            d.deltaX = event.deltaX; d.deltaY = event.deltaY; d.deltaMode = event.deltaMode;
++          } else if (event.type === "scroll") {
++            d.scrollX = window.scrollX; d.scrollY = window.scrollY;
++          } else {
++            d.x = event.clientX; d.y = event.clientY; d.button = event.button; d.buttons = event.buttons;
++            d.pointerType = event.pointerType;
++            d.target = event.target && event.target.id;
++          }
++          return d;
++        }
++
++        function next() {
++          clearTimeout(timer);
++          if (index >= 0) {
++            log("keytest step", { step: steps[index], events: events });
++          }
++          events = [];
++          index += 1;
++          if (index >= steps.length) {
++            document.getElementById("prompt").textContent = "";
++            document.getElementById("step").textContent = "";
++            document.getElementById("done").style.display = "block";
++            log("keytest finished", { userAgent: navigator.userAgent });
++            return;
++          }
++          document.getElementById("step").textContent = "Step " + (index + 1) + " of " + steps.length;
++          document.getElementById("prompt").textContent = "Press " + steps[index];
++          document.getElementById("seen").textContent = "";
++          timer = setTimeout(next, 7000);
++        }
++
++        var moveCount = 0;
++        function record(event) {
++          if (index < 0 || index >= steps.length) return;
++          if (event.type === "pointermove" || event.type === "mousemove") {
++            moveCount += 1;
++            if (moveCount % 10 !== 1) return;
++          }
++          events.push(describe(event));
++          document.getElementById("seen").textContent =
++            event.type + (event.key ? " " + event.key + " (" + event.keyCode + ")" : "");
++          if (event.type === "keyup" || event.type === "click" || event.type === "wheel" || event.type === "scroll") {
++            clearTimeout(timer);
++            timer = setTimeout(next, 900);
++          }
++          if (event.type === "keydown" || event.type === "keyup") {
++            event.preventDefault();
++          }
++        }
++
++        ["keydown", "keyup", "keypress", "mousedown", "mouseup", "click", "pointerdown", "pointerup",
++         "pointermove", "mousemove", "wheel", "contextmenu", "auxclick", "dblclick"].forEach(function (type) {
++          document.addEventListener(type, record, true);
++        });
++        window.addEventListener("scroll", record, true);
++        document.body.style.height = "300%";
++        log("keytest start", { innerWidth: innerWidth, innerHeight: innerHeight });
++        setTimeout(next, 800);
++      })();
++    </script>
++  </body>
++</html>

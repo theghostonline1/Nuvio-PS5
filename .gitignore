@@ -1,0 +1,9 @@
+build/
+build.log
+build-assets.mk
+*.elf
+.DS_Store
+.deps/
+web/NuvioTVSmart/
+node_modules/
+web/nuvio.env.js
