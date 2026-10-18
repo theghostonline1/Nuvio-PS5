@@ -1,6 +1,6 @@
 # Nuvio PS5
 
-[![Buy Me a Coffee](https://img.shields.io/badge/Buy_Me_a_Coffee-Support_this_project-8466FF?style=for-the-badge&logo=buymeacoffee&logoColor=white)](https://buymeacoffee.com/theghostonline)
+[![Buy Me a Coffee](https://img.shields.io/badge/Buy_Me_a_Coffee-Support_this_project-8466FF?style=for-the-badge&logo=buymeacoffee&logoColor=white)](https://buymeacoffee.com/theghostonline) [![Discord](https://img.shields.io/badge/Discord-%23nuvio--ps5-8466FF?style=for-the-badge&logo=discord&logoColor=white)](https://discord.gg/8ZDqsS6tkA)
 
 Nuvio on your PS5. The full Nuvio TV interface runs as a PS5 app, and when you
 press play the stream opens in a native player built for the console's own
@@ -167,8 +167,7 @@ Donations go to this port, not to the Nuvio team. If it's how you watch on your 
 <a href="https://buymeacoffee.com/theghostonline"><img src="https://cdn.buymeacoffee.com/buttons/v2/default-violet.png" alt="Buy Me a Coffee" height="50"></a>
 
 Can't donate? A star or a bug report with the source type, codec and HDR format helps too.
-New versions go up on Reddit first:
-[u/ripetahitimangoes](https://www.reddit.com/user/ripetahitimangoes/).
+Every release gets posted on Discord, and it's the quickest place to get help: [#nuvio-ps5](https://discord.gg/8ZDqsS6tkA).
 
 ## Credits
 
