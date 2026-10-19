@@ -1,6 +1,6 @@
 # Nuvio PS5
 
-[![Buy Me a Coffee](https://img.shields.io/badge/Buy_Me_a_Coffee-Support_this_project-8466FF?style=for-the-badge&logo=buymeacoffee&logoColor=white)](https://buymeacoffee.com/theghostonline) [![Discord](https://img.shields.io/badge/Discord-%23nuvio--ps5-8466FF?style=for-the-badge&logo=discord&logoColor=white)](https://discord.gg/8ZDqsS6tkA)
+[![Buy Me a Coffee](https://img.shields.io/badge/Buy_Me_a_Coffee-Support_this_project-8466FF?style=for-the-badge&logo=buymeacoffee&logoColor=white)](https://buymeacoffee.com/theghostonline) [![Ko-fi](https://img.shields.io/badge/Ko--fi-PayPal_works_too-8466FF?style=for-the-badge&logo=kofi&logoColor=white)](https://ko-fi.com/theghostonline) [![Discord](https://img.shields.io/badge/Discord-%23nuvio--ps5-8466FF?style=for-the-badge&logo=discord&logoColor=white)](https://discord.gg/8ZDqsS6tkA)
 
 Nuvio on your PS5. The full Nuvio TV interface runs as a PS5 app, and when you
 press play the stream opens in a native player built for the console's own
@@ -162,9 +162,9 @@ You get `service/nuvio-ps5.elf` (installer and service),
 
 ## Support
 
-Donations go to this port, not to the Nuvio team. If it's how you watch on your PS5 now, you can buy me a coffee.
+Donations go to this port, not to the Nuvio team. If it's how you watch on your PS5 now, you can buy me a coffee. Ko-fi takes PayPal.
 
-<a href="https://buymeacoffee.com/theghostonline"><img src="https://cdn.buymeacoffee.com/buttons/v2/default-violet.png" alt="Buy Me a Coffee" height="50"></a>
+<a href="https://buymeacoffee.com/theghostonline"><img src="https://cdn.buymeacoffee.com/buttons/v2/default-violet.png" alt="Buy Me a Coffee" height="50"></a> <a href="https://ko-fi.com/theghostonline"><img src="https://theghostonline.dev/assets/img/kofi-button.png" alt="Support on Ko-fi" height="50"></a>
 
 Can't donate? A star or a bug report with the source type, codec and HDR format helps too.
 Every release gets posted on Discord, and it's the quickest place to get help: [#nuvio-ps5](https://discord.gg/8ZDqsS6tkA).
