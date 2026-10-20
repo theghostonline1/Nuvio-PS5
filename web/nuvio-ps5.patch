@@ -1586,7 +1586,7 @@ index ea7858e..3115ec0 100644
      // part of Layout, which is not exposed in Essential mode.
      if (isEssential && section.id === "streams") {
 diff --git a/js/ui/screens/settings/settingsScreenMethods-12-render-trakt-stats-strip.js b/js/ui/screens/settings/settingsScreenMethods-12-render-trakt-stats-strip.js
-index 8bed440..49abbfc 100644
+index 8bed440..1daa929 100644
 --- a/js/ui/screens/settings/settingsScreenMethods-12-render-trakt-stats-strip.js
 +++ b/js/ui/screens/settings/settingsScreenMethods-12-render-trakt-stats-strip.js
 @@ -1,9 +1,11 @@
@@ -1617,15 +1617,26 @@ index 8bed440..49abbfc 100644
          this.aboutUpdateStatus = t("update_checking", {}, "Checking for updates…");
          await this.render({ refreshModel: false });
          try {
-@@ -144,6 +154,7 @@ export function createSettingsScreenMethods12() {
+@@ -142,16 +152,25 @@ export function createSettingsScreenMethods12() {
+                 imageClass: "settings-about-logo",
+                 wrapperClass: "settings-about-wordmark"
                })}
-               <p class="settings-about-copy">${t("settings.about.madeWithLove")}</p>
+-              <p class="settings-about-copy">${t("settings.about.madeWithLove")}</p>
++              ${
++                isPs5
++                  ? `<p class="settings-about-copy">${escapeHtml(t("ps5_about_made_by", {}, "Made with \u2764\ufe0f by theghostonline.dev"))}</p>
++              <p class="settings-about-copy">${escapeHtml(
++                `Nuvio PS5${Ps5ConsoleInfo.version() ? ` ${Ps5ConsoleInfo.version()}` : ""} \u00b7 Nuvio TV ${SETTINGS_VERSION_LABEL}`
++              )}</p>
++              <p class="settings-about-copy">${escapeHtml(t("ps5_about_based_on", {}, "Based on Nuvio TV by Tapframe and friends"))}</p>`
++                  : `<p class="settings-about-copy">${t("settings.about.madeWithLove")}</p>
                <p class="settings-about-copy">${t("settings.about.version", { version: SETTINGS_VERSION_LABEL })}</p>
-+              ${isPs5 && Ps5ConsoleInfo.version() ? `<p class="settings-about-copy">${escapeHtml(`Nuvio PS5 ${Ps5ConsoleInfo.version()}`)}</p>` : ""}
-               <p class="settings-about-copy">${t("settings.about.portedBy")}</p>
+-              <p class="settings-about-copy">${t("settings.about.portedBy")}</p>
++              <p class="settings-about-copy">${t("settings.about.portedBy")}</p>`
++              }
              </div>
              <div class="settings-stack">
-@@ -151,7 +162,8 @@ export function createSettingsScreenMethods12() {
+               ${this.renderActionRow({
                  focusKey: "about:checkUpdates",
                  title: t("about_check_updates", {}, "Check for updates"),
                  subtitle:
@@ -1635,7 +1646,7 @@ index 8bed440..49abbfc 100644
                })}
                ${this.renderActionRow({
                  focusKey: "about:privacy",
-@@ -189,6 +201,7 @@ export function createSettingsScreenMethods12() {
+@@ -189,6 +208,7 @@ export function createSettingsScreenMethods12() {
        if (section.id === "integration") return this.renderIntegrationSection(model);
        if (section.id === "streams") return this.renderStreamsSection(model);
        if (section.id === "playback") return this.renderPlaybackSection(model);
@@ -1925,10 +1936,10 @@ index 38d96d5..aa0d0ea 100644
  
        const routeContent = this.autoResumeUiActive
 diff --git a/res/values/strings.xml b/res/values/strings.xml
-index 4f3c60c..bb8c134 100644
+index 4f3c60c..25ab23d 100644
 --- a/res/values/strings.xml
 +++ b/res/values/strings.xml
-@@ -2995,4 +2995,110 @@
+@@ -2995,4 +2995,112 @@
      <string name="auth_qr_manual_instruction">Or go to %1$s and enter</string>
      <string name="unsupported_device_warning">You can try to start Nuvio TV anyway, but the app may not work correctly on this TV. This configuration is not officially supported.</string>
      <string name="unsupported_device_try_anyway">Try anyway</string>
@@ -2038,6 +2049,8 @@ index 4f3c60c..bb8c134 100644
 +    <string name="ps5_update_failed">The update did not install: {{reason}}</string>
 +    <string name="ps5_update_in_app">Nuvio can install it now: it downloads and checks the new version, then closes and opens again. Your sign-in and settings stay.</string>
 +    <string name="ps5_native_audio_delay">Audio delay</string>
++    <string name="ps5_about_made_by">Made with ❤️ by theghostonline.dev</string>
++    <string name="ps5_about_based_on">Based on Nuvio TV by Tapframe and friends</string>
  </resources>
 diff --git a/scripts/build.mjs b/scripts/build.mjs
 index be1471c..67b54e1 100644
