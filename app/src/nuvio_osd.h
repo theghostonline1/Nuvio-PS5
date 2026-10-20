@@ -41,6 +41,7 @@ struct NuvioStatus {
     double position = 0, duration = 0, buffered = 0;
     std::vector<NuvioAudioTrack> audio;
     int audio_active = -1;        /* index into audio */
+    int audio_delay_ms = 0;       /* + = sound later than the picture */
     int view_mode = 0;            /* 0 fit, 1 fill, 2 stretch */
     std::string quality_line;     /* "2160p · HDR10 · HEVC · TrueHD 7.1" */
     std::string error;            /* non-empty: the stream failed */
@@ -59,6 +60,7 @@ enum class OsdCmd {
     PlayEpisode,     /* season, episode */
     PlayNext,
     SetViewMode,     /* index = mode */
+    AudioDelay,      /* value = ms, + = sound later */
 };
 
 struct OsdCommand {
@@ -139,7 +141,7 @@ private:
     /* dialogs */
     Dialog m_dialog = DLG_NONE;
     bool m_controls_before_dialog = false;
-    int m_dlg_col = 0;            /* subtitles: 0 languages, 1 tracks, 2 style */
+    int m_dlg_col = 0;            /* subtitles: 0 languages, 1 tracks, 2 style; audio: 0 tracks, 1 delay */
     int m_dlg_row[3] = {0, 0, 0};
     int m_dlg_scroll[3] = {0, 0, 0};
     int m_dlg_sub = 0;            /* style steppers: 0 minus, 1 plus */

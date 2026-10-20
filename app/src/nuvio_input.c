@@ -27,6 +27,14 @@ typedef struct {
 int scePadReadState(int handle, pad_data *data);
 int scePadOpen(int user_id, int type, int index, void *param);
 int scePadClose(int handle);
+int scePadSetVibrationMode(int handle, int mode);
+typedef struct {
+    uint8_t large_motor, small_motor;   /* 0..255 */
+} pad_vibration;
+int scePadSetVibration(int handle, const pad_vibration *param);
+
+/* The DualSense's classic two-motor rumble (the other mode is its haptics). */
+#define VIBRATION_MODE_COMPATIBLE 2
 
 /* Held D-pad: first repeat after 400 ms, then every 90 ms. */
 #define REPEAT_DELAY 0.40
@@ -41,6 +49,7 @@ static uint32_t s_ignore;        /* down at open; ignored until released */
 static uint32_t s_stick;         /* directions the left stick is holding */
 static double s_dir_since;
 static double s_next_repeat;
+static double s_rumble_until;    /* motors stop at this time; 0 = stopped */
 
 static pthread_mutex_t s_inject_lock = PTHREAD_MUTEX_INITIALIZER;
 static uint32_t s_inject_tap;    /* one-frame presses waiting */
@@ -58,8 +67,12 @@ void nuvio_input_open(int user_id)
 {
     pad_data pad;
 
-    if (s_pad < 0)
+    if (s_pad < 0) {
         s_pad = scePadOpen(user_id, 0, 0, NULL);
+        if (s_pad >= 0)
+            evo_bt("input: vibration mode -> %#x",
+                   (unsigned)scePadSetVibrationMode(s_pad, VIBRATION_MODE_COMPATIBLE));
+    }
     evo_bt("input: pad open -> %d", s_pad);
     memset(&pad, 0, sizeof pad);
     s_ignore = (s_pad >= 0 && scePadReadState(s_pad, &pad) == 0) ? pad.buttons : 0;
@@ -68,10 +81,39 @@ void nuvio_input_open(int user_id)
     s_dir_since = s_next_repeat = 0.0;
 }
 
+static void rumble_stop(void)
+{
+    static const pad_vibration off = {0, 0};
+    if (s_pad >= 0)
+        scePadSetVibration(s_pad, &off);
+    s_rumble_until = 0.0;
+}
+
+void nuvio_input_rumble(float strength, int ms)
+{
+    static int logged;
+    if (s_pad < 0 || strength <= 0.0f || ms <= 0)
+        return;
+    if (strength > 1.0f)
+        strength = 1.0f;
+    /* The small motor gives the crisp tick a menu wants; the large one only
+     * adds weight to strong effects (as ps5-react's Pad::rumble). */
+    const pad_vibration on = {
+        (uint8_t)(strength > 0.6f ? (strength - 0.6f) * 2.5f * 255.0f : 0.0f),
+        (uint8_t)(strength * 255.0f),
+    };
+    const int rc = scePadSetVibration(s_pad, &on);
+    if (!logged++)
+        evo_bt("input: first vibration -> %#x", (unsigned)rc);
+    s_rumble_until = now_s() + ms / 1000.0;
+}
+
 void nuvio_input_close(void)
 {
-    if (s_pad >= 0)
+    if (s_pad >= 0) {
+        rumble_stop();   /* a closed pad would keep a running motor going */
         scePadClose(s_pad);
+    }
     s_pad = -1;
     s_last = s_ignore = s_stick = 0;
 }
@@ -134,6 +176,8 @@ void nuvio_input_poll(nuvio_input_state *out)
 
     memset(out, 0, sizeof *out);
     memset(&pad, 0, sizeof pad);
+    if (s_rumble_until > 0.0 && t >= s_rumble_until)
+        rumble_stop();
     if (s_pad >= 0 && scePadReadState(s_pad, &pad) == 0) {
         now_buttons = pad.buttons;
         if (!(now_buttons & NUVIO_BTN_DPAD))

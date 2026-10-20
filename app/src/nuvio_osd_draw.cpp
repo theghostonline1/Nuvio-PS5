@@ -781,9 +781,33 @@ void NuvioOsd::draw_audio_dialog(ui_canvas &c, const NuvioStatus &st, float a)
         if (!t.channels.empty()) sub += (sub.empty() ? "" : "  \xC2\xB7  ") + t.channels;
         if (!t.title.empty()) sub += (sub.empty() ? "" : "  \xC2\xB7  ") + t.title;
         if (t.is_default) sub += std::string(sub.empty() ? "" : "  \xC2\xB7  ") + m_req->str("default", "Default");
-        y += dialog_item(c, x0, y, lw, main, sub, m_dlg_row[0] == i, i == st.audio_active, false, a) + 12;
+        y += dialog_item(c, x0, y, lw, main, sub, m_dlg_col == 0 && m_dlg_row[0] == i, i == st.audio_active,
+                         false, a) + 12;
     }
     ui_pop_clip(&c);
+
+    /* Delay stepper, drawn like the subtitle style rows. */
+    {
+        const float cx = x0 + lw + 64, cw = 1448 - lw - 64, sw = 96, sh = 76, rh = 96;
+        char v[32];
+        std::snprintf(v, sizeof v, "%+d ms", st.audio_delay_ms);
+        for (int k = 0; k < 2; k++) {
+            const float bx = k == 0 ? cx : cx + cw - sw;
+            const bool f = m_dlg_col == 1 && m_dlg_sub == k;
+            ui_fill_rrect(&c, bx, list_top + (rh - sh) * 0.5f, sw, sh, 24,
+                          f ? col(0xffffff, 0.14f * a) : col(0xffffff, 0.0f));
+            ui_stroke_rrect(&c, bx, list_top + (rh - sh) * 0.5f, sw, sh, 24, 4,
+                            f ? col(0xffffff, a) : col(0xffffff, 0.18f * a));
+            ui_text_draw_aligned(&c, UI_SEMIBOLD, 44, bx + sw * 0.5f,
+                                 baseline(list_top + (rh - sh) * 0.5f, sh, 44, UI_SEMIBOLD), 1,
+                                 col(0xffffff, a), k == 0 ? "\xE2\x88\x92" : "+", 0);
+        }
+        const float mid = cx + cw * 0.5f;
+        ui_text_draw_aligned(&c, UI_REGULAR, 22, mid, baseline(list_top + 12, 28, 22, UI_REGULAR), 1,
+                             col(TEXT_2, a), m_req->str("audio_delay", "Audio delay"), cw - 2 * sw - 16);
+        ui_text_draw_aligned(&c, UI_SEMIBOLD, 32, mid, baseline(list_top + 42, 40, 32, UI_SEMIBOLD), 1,
+                             col(0xffffff, a), v, cw - 2 * sw - 16);
+    }
 }
 
 void NuvioOsd::draw_sources_panel(ui_canvas &c, const NuvioStatus &, float a)

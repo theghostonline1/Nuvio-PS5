@@ -62,6 +62,10 @@ uint32_t nuvio_input_button_named(const char *name);
 /* Reads the controller once; call every frame. */
 void nuvio_input_poll(nuvio_input_state *out);
 
+/* A short controller tick (0..1 strength), stopped by nuvio_input_poll after
+ * ms. Only while the pad is open, i.e. during playback. */
+void nuvio_input_rumble(float strength, int ms);
+
 #ifdef __cplusplus
 }
 #endif

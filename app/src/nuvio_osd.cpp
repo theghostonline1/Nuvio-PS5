@@ -807,6 +807,26 @@ void NuvioOsd::dialog_input(const nuvio_input_state &in, const NuvioStatus &st,
         close_dialog();
         return;
     }
+    if (m_dialog == DLG_AUDIO && !st.audio.empty() && (m_dlg_col == 1 || (p & NUVIO_BTN_RIGHT))) {
+        /* The delay stepper beside the tracks: minus / plus, 50 ms a press,
+         * for a TV or sound system that runs the picture and sound apart. */
+        if (m_dlg_col == 0) {
+            m_dlg_col = 1;
+            m_dlg_sub = 1;
+        } else if (p & NUVIO_BTN_LEFT) {
+            if (m_dlg_sub == 1)
+                m_dlg_sub = 0;
+            else
+                m_dlg_col = 0;
+        } else if (p & NUVIO_BTN_RIGHT) {
+            m_dlg_sub = 1;
+        } else if (p & NUVIO_BTN_CROSS) {
+            const int d = std::max(-500, std::min(500, st.audio_delay_ms + (m_dlg_sub ? 50 : -50)));
+            out.push_back({OsdCmd::AudioDelay, (double)d});
+        }
+        m_dirty = true;
+        return;
+    }
     int n = 0;
     if (m_dialog == DLG_AUDIO)
         n = (int)st.audio.size();

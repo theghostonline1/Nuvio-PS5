@@ -479,6 +479,19 @@ static enum MHD_Result handle_request(struct MHD_Connection *conn, const char *u
   if (!strcmp(url, "/api/ping"))
     return send_buffer(conn, 204, "text/plain", "", 0, MHD_RESPMEM_PERSISTENT);
 
+  /* The page asks; an update downloads and runs code, so from the LAN only
+   * with the debug flag (for testing it from a Mac). */
+  if (!strncmp(url, "/api/update/", 12)) {
+    struct stat st;
+    if (!loopback && stat(NUVIO_LAN_DEBUG_FLAG, &st) != 0)
+      return send_text(conn, 403, "Loopback only\n");
+    if (!strcmp(url, "/api/update/status"))
+      return send_json(conn, 200, nuvio_update_status());
+    if (!strcmp(url, "/api/update/install") && !strcmp(method, "POST"))
+      return send_json(conn, 200, nuvio_update_install());
+    return send_text(conn, 404, "Unknown update call\n");
+  }
+
   if (!strcmp(url, "/api/page/alive"))
     return send_json(conn, 200, page_alive_json(!strcmp(method, "POST")));
 

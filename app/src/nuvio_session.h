@@ -52,6 +52,8 @@ struct NuvioPrefs {
     bool show_clock = true;
     bool clock_24h = true;
     bool skip_intro = true;
+    bool vibration = true;                   /* a light controller tick per press */
+    int audio_delay_ms = 0;                  /* + = sound later than the picture */
     int still_watching_episodes = 3;         /* 0 = never ask */
     bool has_tz = false;                     /* the page's UTC offset, for the clock */
     int tz_offset_min = 0;
@@ -101,6 +103,7 @@ struct NuvioResult {
     std::string audio_lang, subtitle_lang;
     bool subtitles_on = false;
     int subtitle_delay_ms = 0;
+    int audio_delay_ms = 0;       /* + = sound later; the page remembers it */
 };
 
 std::string nuvio_result_json(const NuvioRequest &req, const NuvioResult &res);

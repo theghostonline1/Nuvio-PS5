@@ -74,6 +74,9 @@ extern volatile int       audio_queue_count;
 extern volatile long long audio_samples_played;
 extern volatile long long audio_samples_decoded;
 extern volatile double    audio_clock_seconds;
+/* Audio delay chosen in the player, + = sound later than the picture. Video
+ * is paced against audio_clock_seconds + this (evo_pb_set_audio_delay_ms). */
+extern volatile double    evo_audio_delay_seconds;
 extern volatile double    audio_pts_seconds;
 extern double             first_audio_pts_seconds;
 extern int                detected_audio_rate;

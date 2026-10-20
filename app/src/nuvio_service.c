@@ -24,8 +24,12 @@
 #define SERVICE_ELF     "/app0/nuvio-service.elf"
 #define SERVICE_VERSION "/app0/nuvio-service.version"
 /* Payload Manager loads only from under /data/pldmgr; the service keeps a
- * copy of itself there on consoles that have it (service/src/main.c). */
-#define SERVICE_ELF_PLDMGR "/data/pldmgr/payloads/nuvio/nuvio-service.elf"
+ * copy of itself there on consoles that have it (service/src/main.c):
+ * payloads/local/nuvio for Payload Manager 0.6, payloads/nuvio before. */
+static const char *const SERVICE_ELF_PLDMGR[] = {
+    "/data/pldmgr/payloads/local/nuvio/nuvio-service.elf",
+    "/data/pldmgr/payloads/nuvio/nuvio-service.elf",
+};
 
 /* Every PS5 jailbreak brings up an ELF loader here (elfldr, etaHEN, ...). */
 #define ELF_LOADER_PORT 9021
@@ -154,22 +158,43 @@ static int send_to_loader(void)
     return ok ? 0 : -1;
 }
 
-/* Payload Manager loads a payload from a path on disk. */
-static int ask_payload_manager(void)
+/* Payload Manager loads a payload from a path on disk. 0.6 does so only on a
+ * POST carrying its request marker; older versions take a GET. */
+static int pldmgr_load(const char *path, const char *method)
 {
     int fd = connect_port(PLDMGR_PORT, 5);
     if (fd < 0)
         return -1;
-    char req[256];
-    char reply[64] = {0};
-    int n = snprintf(req, sizeof req, "GET /loadpayload:%s HTTP/1.0\r\nHost: 127.0.0.1\r\n\r\n",
-                     SERVICE_ELF_PLDMGR);
+    char req[384];
+    char reply[128] = {0};
+    int n = snprintf(req, sizeof req,
+                     "%s /loadpayload:%s HTTP/1.0\r\nHost: 127.0.0.1\r\nX-PLDMGR-Request: 1\r\n"
+                     "Content-Length: 0\r\n\r\n",
+                     method, path);
     int status = 0;
     if (write(fd, req, (size_t)n) == n && read(fd, reply, sizeof reply - 1) > 0)
         sscanf(reply, "HTTP/%*s %d", &status);
     close(fd);
-    evo_bt("service: asked Payload Manager to load %s -> %d", SERVICE_ELF_PLDMGR, status);
-    return status == 200 ? 0 : -1;
+    evo_bt("service: asked Payload Manager (%s) to load %s -> %d", method, path, status);
+    if (status == 200 && strstr(reply, "Invalid payload"))
+        status = 400;
+    return status;
+}
+
+static int ask_payload_manager(void)
+{
+    for (size_t i = 0; i < sizeof SERVICE_ELF_PLDMGR / sizeof *SERVICE_ELF_PLDMGR; i++) {
+        /* The app's sandbox cannot see /data, so each path is simply asked for. */
+        const char *path = SERVICE_ELF_PLDMGR[i];
+        int status = pldmgr_load(path, "POST");
+        if (status == 404 || status == 405)
+            status = pldmgr_load(path, "GET");
+        if (status == 200)
+            return 0;
+        if (status <= 0)
+            return -1;   /* nothing listening */
+    }
+    return -1;
 }
 
 static int start_service(void)

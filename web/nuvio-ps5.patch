@@ -70,29 +70,32 @@ index cddc462..f4e4f4c 100644
      <script>
        (function configureTizenLaunch() {
 diff --git a/js/app.js b/js/app.js
-index a91a114..329190e 100644
+index a91a114..7e6c2c1 100644
 --- a/js/app.js
 +++ b/js/app.js
-@@ -19,6 +19,7 @@ import { renderAddonRemotePage } from "./bootstrap/renderAddonRemotePage.js";
+@@ -19,6 +19,8 @@ import { renderAddonRemotePage } from "./bootstrap/renderAddonRemotePage.js";
  import { preloadStreamBadgeImages } from "./ui/screens/stream/streamScreen.js";
  import { warmStreamingLibs } from "./runtime/loadStreamingLibs.js";
  import { Platform } from "./platform/index.js";
-+import { Ps5NativePlayer } from "./platform/ps5/ps5NativePlayer.js";
++import { Ps5NativePlayer, mirrorPs5RouteHistory } from "./platform/ps5/ps5NativePlayer.js";
++import { checkPs5UpdateAfterLaunch } from "./platform/ps5/ps5Update.js";
  import { TizenCapabilities } from "./platform/tizen/tizenCapabilities.js";
  import { PluginServiceClient } from "./platform/pluginServiceClient.js";
  import { getTvRuntimePerformanceProfile } from "./platform/tvRuntimePerformance.js";
-@@ -94,6 +95,10 @@ async function checkForAppUpdateOnStartup() {
+@@ -94,6 +96,12 @@ async function checkForAppUpdateOnStartup() {
      return;
    }
    updateCheckStarted = true;
 +  if (Platform.isPS5()) {
-+    // TV releases ship as Tizen/webOS packages; the PS5 build updates with its payload.
++    // TV releases ship as Tizen/webOS packages; the PS5 build has its own
++    // releases, and installs them itself.
++    checkPs5UpdateAfterLaunch();
 +    return;
 +  }
  
    try {
      // Tizen can spend longer restoring the authenticated route because the
-@@ -236,7 +241,7 @@ async function shouldShowProfileSelection() {
+@@ -236,7 +244,7 @@ async function shouldShowProfileSelection() {
    return { show: profiles.length > 1 || activeProfileHasPin, pinStates };
  }
  
@@ -101,7 +104,7 @@ index a91a114..329190e 100644
    hasSelectedProfileThisSession = true;
    const profiles = await ProfileManager.getProfiles();
    const activeProfileId = ProfileManager.getActiveProfileId();
-@@ -271,6 +276,24 @@ async function enterWithLastProfile({ restoreWebOsRoute = false } = {}) {
+@@ -271,6 +279,24 @@ async function enterWithLastProfile({ restoreWebOsRoute = false } = {}) {
        : null;
    const isHomeResumeRoute = resumeRoute?.route === "home";
  
@@ -114,7 +117,7 @@ index a91a114..329190e 100644
 +    // The reopened page starts with an empty browser history, and Back walks
 +    // that history: write one entry per restored screen, as the original
 +    // navigation did, so Back leads through them to Home again.
-+    const restoredHistory = mirrorPs5RouteHistory(Router.stack);
++    const restoredHistory = mirrorPs5RouteHistory(Router, Router.stack);
 +    await Router.navigate(
 +      "player",
 +      { ...(ps5NativeReturn.context.playerParams || {}), ps5NativeReturn },
@@ -126,34 +129,10 @@ index a91a114..329190e 100644
    if (experienceRoute !== "home") {
      await Router.navigate(experienceRoute, {}, { replaceHistory: true, skipStackPush: true });
    } else if (resumeRoute?.route && !isHomeResumeRoute) {
-@@ -286,8 +309,78 @@ async function enterWithLastProfile({ restoreWebOsRoute = false } = {}) {
+@@ -286,8 +312,54 @@ async function enterWithLastProfile({ restoreWebOsRoute = false } = {}) {
    }
  }
  
-+function mirrorPs5RouteHistory(stack) {
-+  if (!stack.length || typeof window.history?.pushState !== "function") {
-+    return false;
-+  }
-+  try {
-+    stack.forEach((entry, index) => {
-+      const state = {
-+        route: entry.route,
-+        params: entry.params || {},
-+        previousRoute: index > 0 ? stack[index - 1].route : null
-+      };
-+      if (index === 0) {
-+        window.history.replaceState(state, "");
-+      } else {
-+        window.history.pushState(state, "");
-+      }
-+    });
-+    Router.historyInitialized = true;
-+    return true;
-+  } catch (_) {
-+    return false;
-+  }
-+}
-+
 +// The PS5 app reopens the page with ?ps5return=1 after its native player
 +// closes. Read once, then dropped from the URL so a later reload is a launch.
 +function consumePs5ReturnMarker() {
@@ -205,7 +184,7 @@ index a91a114..329190e 100644
    const profileRoute = await shouldShowProfileSelection();
    loginTrace("authenticated route profile decision", { show: profileRoute.show === true });
    if (profileRoute.show) {
-@@ -519,6 +612,26 @@ function setupPluginServiceLifecycle() {
+@@ -519,6 +591,26 @@ function setupPluginServiceLifecycle() {
    });
  }
  
@@ -232,7 +211,7 @@ index a91a114..329190e 100644
  async function bootstrapApp() {
    markBootStage("Rendering application shell");
    renderAppShell();
-@@ -580,37 +693,19 @@ async function bootstrapApp() {
+@@ -580,37 +672,19 @@ async function bootstrapApp() {
        if (isSignedOutRouteAllowed()) {
          return;
        }
@@ -306,6 +285,29 @@ index 9b8fe81..9c10eb1 100644
    if (platform === "tizen") {
      const capabilities = TizenCapabilities.get();
      const tizenVersion = parseVersion(capabilities.tizenVersion);
+diff --git a/js/core/profile/profileSelectionScreenMethods-01-mount.js b/js/core/profile/profileSelectionScreenMethods-01-mount.js
+index 66334ea..7f3068b 100644
+--- a/js/core/profile/profileSelectionScreenMethods-01-mount.js
++++ b/js/core/profile/profileSelectionScreenMethods-01-mount.js
+@@ -1,5 +1,6 @@
+ /* eslint-disable no-unused-vars */
+ import * as internals from "./profileSelectionScreen.js";
++import { Platform } from "../../platform/index.js";
+ 
+ export function createProfileSelectionScreenMethods01() {
+   const {
+@@ -204,7 +205,10 @@ export function createProfileSelectionScreenMethods01() {
+         : t("profile_selection_subtitle", {}, "Select a profile to continue");
+       const hint = this.isManagementMode
+         ? t("profile_manage_hint", {}, "Select a profile to manage")
+-        : t("profile_selection_hint", {}, "Hold to manage profile");
++        : Platform.isPS5()
++          ? // Cross is a click on PS5 and cannot be held; OPTIONS stands in.
++            t("ps5_profile_selection_hint", {}, "Press OPTIONS to manage a profile")
++          : t("profile_selection_hint", {}, "Hold to manage profile");
+       const renderedPinState = this.getRenderedPinOverlayState();
+       const isPinActive = Boolean(renderedPinState);
+       const pinScreenPhaseClass = isPinActive ? ` is-pin-${escapeHtml(this.pinOverlayPhase || "open")}` : "";
 diff --git a/js/core/update/appUpdateService.js b/js/core/update/appUpdateService.js
 index db92e6a..f243c38 100644
 --- a/js/core/update/appUpdateService.js
@@ -329,6 +331,49 @@ index db92e6a..f243c38 100644
        method: "GET",
        headers: {
          Accept: "application/vnd.github+json"
+diff --git a/js/data/repository/imdbEpisodeRatingsRepository.js b/js/data/repository/imdbEpisodeRatingsRepository.js
+index e65a562..67220e7 100644
+--- a/js/data/repository/imdbEpisodeRatingsRepository.js
++++ b/js/data/repository/imdbEpisodeRatingsRepository.js
+@@ -1,4 +1,6 @@
+ import { IMDB_RATINGS_API_BASE_URL, IMDB_TAPFRAME_API_BASE_URL } from "../../config.js";
++import { Platform } from "../../platform/index.js";
++import { ps5FetchJson } from "../../platform/ps5/ps5PluginService.js";
+ 
+ const CACHE_TTL_MS = 30 * 60 * 1000;
+ const CACHE = new Map();
+@@ -13,6 +15,9 @@ function normalizeBaseUrl(value = "") {
+ }
+ 
+ async function fetchJson(url, timeoutMs = 4500) {
++  if (Platform.isPS5()) {
++    return ps5FetchJson(url);
++  }
+   const controller = typeof AbortController === "function" ? new AbortController() : null;
+   const timer = controller ? setTimeout(() => controller.abort(), timeoutMs) : null;
+   try {
+diff --git a/js/data/repository/skipIntroRepository.js b/js/data/repository/skipIntroRepository.js
+index 2f5d808..d24c856 100644
+--- a/js/data/repository/skipIntroRepository.js
++++ b/js/data/repository/skipIntroRepository.js
+@@ -1,6 +1,7 @@
+ import { INTRODB_API_URL } from "../../config.js";
+ import { TmdbService } from "../../core/tmdb/tmdbService.js";
+ import { Platform } from "../../platform/index.js";
++import { ps5FetchJson } from "../../platform/ps5/ps5PluginService.js";
+ 
+ const CACHE = new Map();
+ 
+@@ -78,6 +79,9 @@ export function mapIntroDbSegmentsToSkipIntervals(data = {}, { isMovie = false }
+ }
+ 
+ async function fetchJson(url, timeoutMs = Platform.isTizen() || Platform.isWebOS() ? 8000 : 3500) {
++  if (Platform.isPS5()) {
++    return ps5FetchJson(url);
++  }
+   const controller = typeof AbortController === "function" ? new AbortController() : null;
+   const timer = controller ? setTimeout(() => controller.abort(), timeoutMs) : null;
+   try {
 diff --git a/js/data/repository/subtitleRepository.js b/js/data/repository/subtitleRepository.js
 index b8427a3..cdcac52 100644
 --- a/js/data/repository/subtitleRepository.js
@@ -468,7 +513,7 @@ index 88b3ea1..ecd0153 100644
            throw new Error("Plugin execution is TV-only");
          const result = await directBrowserFetch(request);
 diff --git a/js/ui/components/appUpdatePrompt.js b/js/ui/components/appUpdatePrompt.js
-index 45de036..80602a7 100644
+index 45de036..f446c58 100644
 --- a/js/ui/components/appUpdatePrompt.js
 +++ b/js/ui/components/appUpdatePrompt.js
 @@ -59,7 +59,7 @@ export function buildReleaseNotesContent(notes, documentRef = globalThis.documen
@@ -476,7 +521,7 @@ index 45de036..80602a7 100644
  }
  
 -export function showAppUpdatePrompt(update, { documentRef = globalThis.document, onClose } = {}) {
-+export function showAppUpdatePrompt(update, { documentRef = globalThis.document, onClose, subtitle = "" } = {}) {
++export function showAppUpdatePrompt(update, { documentRef = globalThis.document, onClose, subtitle = "", onInstall = null } = {}) {
    if (!update || !documentRef?.body) {
      return null;
    }
@@ -497,6 +542,40 @@ index 45de036..80602a7 100644
      widthVw: 52.1,
      panelClassName: "app-update-dialog",
      actionsClassName: "app-update-actions",
+@@ -113,13 +115,26 @@ export function showAppUpdatePrompt(update, { documentRef = globalThis.document,
+       notes.scrollTop += direction * Math.max(120, Math.round(notes.clientHeight * 0.7));
+       return notes.scrollTop !== previous;
+     },
+-    buttons: [
+-      {
+-        key: "ok",
+-        label: "OK",
+-        onAction: close
+-      }
+-    ],
++    buttons:
++      typeof onInstall === "function"
++        ? [
++            {
++              key: "install",
++              label: t("update_install_now", "Install now"),
++              onAction: () => {
++                close();
++                onInstall();
++              }
++            },
++            { key: "later", label: t("update_later", "Later"), onAction: close }
++          ]
++        : [
++            {
++              key: "ok",
++              label: "OK",
++              onAction: close
++            }
++          ],
+     onDismiss: () => {
+       dialog = null;
+       notifyClosed();
 diff --git a/js/ui/navigation/focusEngine.js b/js/ui/navigation/focusEngine.js
 index 465db26..236f975 100644
 --- a/js/ui/navigation/focusEngine.js
@@ -687,7 +766,7 @@ index 08dfd02..63d8c75 100644
      stopIntervals() {
        this.stopPollingOnly();
 diff --git a/js/ui/screens/player/playerScreenMethods-01-mount.js b/js/ui/screens/player/playerScreenMethods-01-mount.js
-index 8b5b37e..a81bfa2 100644
+index 8b5b37e..69baa0c 100644
 --- a/js/ui/screens/player/playerScreenMethods-01-mount.js
 +++ b/js/ui/screens/player/playerScreenMethods-01-mount.js
 @@ -1,5 +1,7 @@
@@ -698,7 +777,7 @@ index 8b5b37e..a81bfa2 100644
  import { initializePlayerMountState } from "./playerMountStateInitialization.js";
  
  export function createPlayerScreenMethods01() {
-@@ -39,6 +41,13 @@ export function createPlayerScreenMethods01() {
+@@ -39,6 +41,14 @@ export function createPlayerScreenMethods01() {
        this.container = document.getElementById("player");
        this.container.style.display = "block";
        this.container.classList.toggle("player-platform-webos", Environment.isWebOS());
@@ -709,19 +788,33 @@ index 8b5b37e..a81bfa2 100644
 +        "player-ps5-native-handoff",
 +        Platform.isPS5() && (Boolean(params?.ps5NativeReturn) || Ps5NativePlayer.available !== false)
 +      );
++      this.ps5NativeFinishing = false;
        const mountToken = Number(this.playerMountToken || 0) + 1;
        this.playerMountToken = mountToken;
        this.playerRouteActive = true;
+@@ -177,7 +187,7 @@ export function createPlayerScreenMethods01() {
+         this.applyAudioAmplification();
+         this.applySubtitlePresentationSettings();
+         void this.fetchParentalGuide();
+-        void this.fetchSkipIntervals();
++        this.skipIntervalsReady = this.fetchSkipIntervals();
+         void this.hydratePauseOverlayMeta();
+         void this.loadPostPlayEpisodeMetadata(mountToken);
+       }
 diff --git a/js/ui/screens/player/playerScreenMethods-18-start-player-controller-playback.js b/js/ui/screens/player/playerScreenMethods-18-start-player-controller-playback.js
-index 6ab3853..12948af 100644
+index 6ab3853..1332ab7 100644
 --- a/js/ui/screens/player/playerScreenMethods-18-start-player-controller-playback.js
 +++ b/js/ui/screens/player/playerScreenMethods-18-start-player-controller-playback.js
-@@ -1,9 +1,19 @@
+@@ -1,9 +1,23 @@
  /* eslint-disable no-unused-vars */
  import * as internals from "./playerScreenContext.js";
 +import { Platform } from "../../../platform/index.js";
-+import { Ps5NativePlayer, plainCopy } from "../../../platform/ps5/ps5NativePlayer.js";
++import { Ps5NativePlayer, mirrorPs5RouteHistory, plainCopy } from "../../../platform/ps5/ps5NativePlayer.js";
++import { Ps5Input } from "../../../platform/ps5/ps5Input.js";
 +import { ProfileManager } from "../../../core/profile/profileManager.js";
++
++// How long the PS5 hand-off waits for IntroDB's skip segments.
++const PS5_SKIP_LOOKUP_WAIT_MS = 2500;
  
  export function createPlayerScreenMethods18() {
    const {
@@ -736,7 +829,7 @@ index 6ab3853..12948af 100644
      isExpiredStreamUrl,
      LOADING_LOGO_FILL_TARGET_LERP,
      LOADING_LOGO_FILL_IDLE_STEP,
-@@ -15,6 +25,11 @@ export function createPlayerScreenMethods18() {
+@@ -15,6 +29,11 @@ export function createPlayerScreenMethods18() {
  
    return {
      startPlayerControllerPlayback(url, context = {}, { mountToken = null, sourceCandidate = null } = {}) {
@@ -748,7 +841,7 @@ index 6ab3853..12948af 100644
        const playbackUrl = String(url || "").trim();
        if (!playbackUrl) {
          this.showStartupError(t("player_error_no_stream_url", {}, "No stream URL provided"), {
-@@ -40,6 +55,36 @@ export function createPlayerScreenMethods18() {
+@@ -40,6 +59,43 @@ export function createPlayerScreenMethods18() {
          ...(context && typeof context === "object" ? context : {}),
          ...(Object.keys(requestHeaders).length ? { requestHeaders } : {})
        };
@@ -768,6 +861,13 @@ index 6ab3853..12948af 100644
 +            (Number(restore.progressPercent) > 0 && Number(restore.durationSeconds) > 0
 +              ? (Number(restore.progressPercent) / 100) * Number(restore.durationSeconds)
 +              : 0);
++          // The page closes for the hand-off, so skip segments that arrive
++          // later never reach the player: give the lookup a moment first.
++          await Promise.race([
++            Promise.resolve(this.skipIntervalsReady).catch(() => {}),
++            new Promise((resolve) => setTimeout(resolve, PS5_SKIP_LOOKUP_WAIT_MS))
++          ]);
++          if (!this.isActiveMountToken(mountToken)) return undefined;
 +          let request;
 +          try {
 +            request = await this.buildPs5NativeRequest(playbackUrl, playbackContext, requestHeaders, startPosition, sourceCandidate);
@@ -785,7 +885,7 @@ index 6ab3853..12948af 100644
        PlayerController.setStartupPresentationAudioMuted?.(true);
        return Promise.resolve(PlayerController.play(playbackUrl, playbackContext)).catch((error) => {
          if (!this.isActiveMountToken(mountToken) || this.isExternalFrameMode()) {
-@@ -91,6 +136,328 @@ export function createPlayerScreenMethods18() {
+@@ -91,6 +147,372 @@ export function createPlayerScreenMethods18() {
          });
        });
      },
@@ -966,6 +1066,8 @@ index 6ab3853..12948af 100644
 +          nextThresholdPercent: settings.nextEpisodeThresholdPercent,
 +          nextThresholdMinutes: settings.nextEpisodeThresholdMinutesBeforeEnd,
 +          skipIntro: settings.skipIntroEnabled !== false,
++          vibration: Ps5Input.isVibrationEnabled(),
++          audioDelayMs: Ps5NativePlayer.audioDelayMs(),
 +          stillWatchingEpisodes: settings.stillWatchingEnabled ? Number(settings.stillWatchingEpisodeThreshold || 3) : 0,
 +          clock: settings.osdClockEnabled !== false,
 +          clock24h,
@@ -993,6 +1095,7 @@ index 6ab3853..12948af 100644
 +          track: tr("ps5_native_track", "Track"),
 +          style: tr("ps5_native_style", "Style"),
 +          delay: tr("ps5_native_delay", "Delay"),
++          audio_delay: tr("ps5_native_audio_delay", "Audio delay"),
 +          size: tr("ps5_native_size", "Size"),
 +          position: tr("ps5_native_position", "Position"),
 +          background: tr("ps5_native_background", "Background"),
@@ -1039,12 +1142,43 @@ index 6ab3853..12948af 100644
 +    },
 +    // Nuvio has reopened on this player route after the native player: save
 +    // the progress, tell Trakt/Simkl, then do what the viewer chose there.
++    // Back from the native player with an episode still to pick a source for.
++    // This screen never built its web player (no picker to show; it stays
++    // black under the hand-off), so that episode opens on its own Sources
++    // screen instead, one Back from Details like any episode picked there.
++    openPs5EpisodeSources(episode) {
++      this.container?.classList.remove("player-ps5-native-handoff");
++      const stack = (Array.isArray(Router.stack) ? Router.stack : []).slice();
++      if (stack.length && stack[stack.length - 1]?.route === "stream") {
++        stack.pop();
++      }
++      Router.stack = stack;
++      const rewritten = mirrorPs5RouteHistory(Router, stack);
++      void Promise.resolve(
++        Router.navigate("stream", this.buildStreamRouteParamsForEpisode(episode), {
++          replaceHistory: !rewritten,
++          skipStackPush: true
++        })
++      ).then(() => {
++        // The new entry names the player as the screen before it; Sources'
++        // Back only pops straight to Details when it names Details.
++        const state = window.history?.state;
++        if (rewritten && Router.current === "stream" && state?.route === "stream") {
++          window.history.replaceState({ ...state, previousRoute: stack[stack.length - 1]?.route || null }, "");
++        }
++      });
++      return true;
++    },
 +    async finishPs5NativePlayback(nativeReturn) {
 +      const result = nativeReturn?.result || {};
 +      const context = nativeReturn?.context || {};
 +      const positionMs = Math.max(0, Math.round(Number(result.position || 0) * 1000));
 +      const durationMs = Math.max(0, Math.round(Number(result.duration || 0) * 1000));
 +      if (this.params) this.params.ps5NativeReturn = null;
++      Ps5NativePlayer.rememberAudioDelay(result.tracks?.audioDelayMs);
++      // This screen is only finishing a native playback: the next-episode
++      // code below must not wait on or show its own web player UI.
++      this.ps5NativeFinishing = true;
 +      try {
 +        if (context.progressContext?.itemId && positionMs > 0 && durationMs > 0) {
 +          await PlayerController.flushProgress(positionMs, durationMs, false, context.progressContext, {
@@ -1071,7 +1205,11 @@ index 6ab3853..12948af 100644
 +      const action = result.action || null;
 +      if (action?.type === "next") {
 +        this.consecutiveAutoPlayCount = Number(this.params?.consecutiveAutoPlayCount || 0);
-+        return this.playNextEpisode({ userInitiated: result.state !== "ended" });
++        // False when there is no next episode to go to: back to Sources below,
++        // rather than a black screen.
++        if (await this.playNextEpisode({ userInitiated: result.state !== "ended" })) {
++          return true;
++        }
 +      }
 +      if (action?.type === "episode") {
 +        const target = (this.episodes || []).find(
@@ -1098,6 +1236,12 @@ index 6ab3853..12948af 100644
 +        });
 +        return undefined;
 +      }
++      // Sources comes back with the stream that was played selected, not the
++      // one that was selected when the screen first opened.
++      const playedStreamId = String(this.params?.preferredStreamId || "").trim();
++      if (playedStreamId && this.params?.streamRouteParams && typeof this.params.streamRouteParams === "object") {
++        this.params.streamRouteParams = { ...this.params.streamRouteParams, preferredStreamId: playedStreamId };
++      }
 +      // The page rebuilt the browser history of the screens before playback
 +      // (see app.js), so this returns to Sources just as an in-page Back does.
 +      const outcome = this.navigateBackToStreamScreen();
@@ -1114,6 +1258,36 @@ index 6ab3853..12948af 100644
      getStartupErrorMessage(mediaErrorCode = 0, detail = "", streamCandidate = this.getCurrentStreamCandidate()) {
        const code = Number(mediaErrorCode || 0);
        const compatibilityMessage = this.getWebHeaderRestrictedStreamMessage(streamCandidate);
+diff --git a/js/ui/screens/player/playerScreenMethods-22-should-show-next-episode-card.js b/js/ui/screens/player/playerScreenMethods-22-should-show-next-episode-card.js
+index 914c774..25e482e 100644
+--- a/js/ui/screens/player/playerScreenMethods-22-should-show-next-episode-card.js
++++ b/js/ui/screens/player/playerScreenMethods-22-should-show-next-episode-card.js
+@@ -263,6 +263,11 @@ export function createPlayerScreenMethods22() {
+       const sourceName = String(selectedStream?.name || selectedStream?.addonName || "").trim();
+       this.nextEpisodeCardSearching = false;
+       this.nextEpisodeCardSourceName = sourceName;
++      if (this.ps5NativeFinishing) {
++        // The PS5 native player already counted down (or Next was pressed),
++        // and this screen is hidden behind the hand-off: no second countdown.
++        return this.isNextEpisodeLaunchActive(token);
++      }
+       for (let remaining = 3; remaining >= 1; remaining -= 1) {
+         if (!this.isNextEpisodeLaunchActive(token)) {
+           return false;
+diff --git a/js/ui/screens/player/playerScreenMethods-24-open-next-episode-stream-picker.js b/js/ui/screens/player/playerScreenMethods-24-open-next-episode-stream-picker.js
+index 5458aa9..66cfe35 100644
+--- a/js/ui/screens/player/playerScreenMethods-24-open-next-episode-stream-picker.js
++++ b/js/ui/screens/player/playerScreenMethods-24-open-next-episode-stream-picker.js
+@@ -24,6 +24,9 @@ export function createPlayerScreenMethods24() {
+ 
+   return {
+     async openNextEpisodeStreamPicker(nextEpisode, { streamItems = null, forceReload = true, error = null } = {}) {
++      if (this.ps5NativeFinishing) {
++        return this.openPs5EpisodeSources(nextEpisode);
++      }
+       let episodeIndex = this.episodes.findIndex((episode) => String(episode?.id || "") === String(nextEpisode?.videoId || ""));
+       if (episodeIndex < 0) {
+         this.episodes = [
 diff --git a/js/ui/screens/search/searchScreenMethods-01-get-route-state-key.js b/js/ui/screens/search/searchScreenMethods-01-get-route-state-key.js
 index c5e736d..1277b5d 100644
 --- a/js/ui/screens/search/searchScreenMethods-01-get-route-state-key.js
@@ -1750,6 +1924,121 @@ index 38d96d5..aa0d0ea 100644
        }
  
        const routeContent = this.autoResumeUiActive
+diff --git a/res/values/strings.xml b/res/values/strings.xml
+index 4f3c60c..bb8c134 100644
+--- a/res/values/strings.xml
++++ b/res/values/strings.xml
+@@ -2995,4 +2995,110 @@
+     <string name="auth_qr_manual_instruction">Or go to %1$s and enter</string>
+     <string name="unsupported_device_warning">You can try to start Nuvio TV anyway, but the app may not work correctly on this TV. This configuration is not officially supported.</string>
+     <string name="unsupported_device_try_anyway">Try anyway</string>
++    <!-- Nuvio PS5 -->
++    <string name="episode">Episode</string>
++    <string name="ps5_audio">Audio</string>
++    <string name="ps5_audio_sub">TrueHD, DTS-HD MA, E-AC-3 and the rest are decoded on the console and sent as up to 7.1 PCM. Atmos and DTS:X play their 7.1 bed.</string>
++    <string name="ps5_audio_value">Up to 7.1</string>
++    <string name="ps5_automatic">Automatic</string>
++    <string name="ps5_clock">Console clock</string>
++    <string name="ps5_clock_ok">Correct</string>
++    <string name="ps5_clock_ok_sub">Matches real time. A wrong clock breaks sign-in and secure connections.</string>
++    <string name="ps5_clock_unknown">Not measured</string>
++    <string name="ps5_clock_unknown_sub">Nuvio has not been able to check the time yet.</string>
++    <string name="ps5_controller_guide">Controller guide</string>
++    <string name="ps5_controller_guide_sub">What every button does, in Nuvio and in the player.</string>
++    <string name="ps5_group_console">Console</string>
++    <string name="ps5_group_controller">Controller</string>
++    <string name="ps5_group_player">Nuvio Player</string>
++    <string name="ps5_hdr">HDR and Dolby Vision</string>
++    <string name="ps5_hdr_sub">Nothing to turn on: HDR10 and HLG switch your TV to HDR by themselves. Dolby Vision plays its HDR10 base layer; profile 5 has none, so it is flagged on screen.</string>
++    <string name="ps5_native_addon">Addon</string>
++    <string name="ps5_native_aspect_fill">Fill</string>
++    <string name="ps5_native_aspect_fit">Fit</string>
++    <string name="ps5_native_aspect_stretch">Stretch</string>
++    <string name="ps5_native_audio_failed">That audio track could not be played</string>
++    <string name="ps5_native_background">Background</string>
++    <string name="ps5_native_bold">Bold</string>
++    <string name="ps5_native_buffering">Buffering…</string>
++    <string name="ps5_native_built_in">Built-in</string>
++    <string name="ps5_native_decode_failed">This video could not be decoded.</string>
++    <string name="ps5_native_default">Default</string>
++    <string name="ps5_native_delay">Delay</string>
++    <string name="ps5_native_did_not_start">Playback did not start. The source may be too slow or unavailable.</string>
++    <string name="ps5_native_forced">Forced</string>
++    <string name="ps5_native_language">Language</string>
++    <string name="ps5_native_loading">Loading…</string>
++    <string name="ps5_native_next_in">Playing in %1$s</string>
++    <string name="ps5_native_no_audio">No other audio tracks</string>
++    <string name="ps5_native_no_subtitles">No subtitles found for this stream</string>
++    <string name="ps5_native_on">On</string>
++    <string name="ps5_native_open_failed">This stream could not be opened. The link may have expired, or the source is unavailable.</string>
++    <string name="ps5_native_opening">Opening stream…</string>
++    <string name="ps5_native_outline">Outline</string>
++    <string name="ps5_native_playing">Playing</string>
++    <string name="ps5_native_position">Position</string>
++    <string name="ps5_native_press_to_play">Press ✕ to play</string>
++    <string name="ps5_native_size">Size</string>
++    <string name="ps5_native_style">Style</string>
++    <string name="ps5_native_subtitles_off">Subtitles are off</string>
++    <string name="ps5_native_track">Track</string>
++    <string name="ps5_native_unavailable">Unavailable</string>
++    <string name="ps5_native_unknown_language">Unknown</string>
++    <string name="ps5_native_upcoming">Upcoming</string>
++    <string name="ps5_stick_cursor">Left stick cursor</string>
++    <string name="ps5_stick_cursor_sub">Move a cursor with the left stick. Turn it off to use only the D-pad, so a knocked stick never picks the wrong item.</string>
++    <string name="ps5_torrents">Torrents</string>
++    <string name="ps5_torrents_sub">The PS5 can\'t stream torrents itself. Connect a debrid service and an addon\'s torrent links play through it.</string>
++    <string name="ps5_torrents_value">Via debrid</string>
++    <string name="ps5_version_sub">Check for a newer release</string>
++    <string name="season">Season</string>
++    <string name="settings_p2p_ps5_subtitle">The PS5 plays torrent links through a debrid service. Connect one in Integrations.</string>
++    <string name="settings_ps5_subtitle">Controller, player and console</string>
++    <string name="settings_ps5_title">PlayStation 5</string>
++    <string name="specials">Specials</string>
++    <string name="ps5_clock_corrected">Corrected</string>
++    <string name="ps5_guide_browsing">Browsing</string>
++    <string name="ps5_guide_circle">Circle</string>
++    <string name="ps5_guide_circle_does">Back</string>
++    <string name="ps5_guide_cross">Cross</string>
++    <string name="ps5_guide_cross_does">Select</string>
++    <string name="ps5_guide_dpad">D-pad</string>
++    <string name="ps5_guide_dpad_does">Move between items</string>
++    <string name="ps5_guide_dpad_lr">D-pad left / right</string>
++    <string name="ps5_guide_l1r1">L1 / R1</string>
++    <string name="ps5_guide_l2r2">L2 / R2</string>
++    <string name="ps5_guide_options">OPTIONS</string>
++    <string name="ps5_guide_options_does">Item menu: details, start over, remove, mark watched</string>
++    <string name="ps5_guide_player">In the player</string>
++    <string name="ps5_guide_player_circle_does">Hide the controls, then stop</string>
++    <string name="ps5_guide_player_cross_does">Play / pause</string>
++    <string name="ps5_guide_player_l1r1_does">Back / forward 10 seconds</string>
++    <string name="ps5_guide_player_l2r2_does">Back / forward 1 minute</string>
++    <string name="ps5_guide_player_options_does">Show or hide the controls</string>
++    <string name="ps5_guide_player_seek_does">Seek</string>
++    <string name="ps5_guide_player_square_does">Audio tracks and audio delay</string>
++    <string name="ps5_guide_player_triangle_does">Subtitles</string>
++    <string name="ps5_guide_search">Cross on the search box</string>
++    <string name="ps5_guide_search_does">Keyboard; results update as you type</string>
++    <string name="ps5_guide_square">Square</string>
++    <string name="ps5_guide_stick">Left stick</string>
++    <string name="ps5_guide_stick_does">Cursor (when Left stick cursor is on)</string>
++    <string name="ps5_guide_triangle">Triangle</string>
++    <string name="ps5_profile_selection_hint">Press OPTIONS to manage a profile</string>
++    <string name="ps5_vibration">Controller vibration</string>
++    <string name="ps5_vibration_sub">A light tick on each button press in the player.</string>
++    <string name="update_install_now">Install now</string>
++    <string name="update_later">Later</string>
++    <string name="ps5_update_state_checking">Finding the release…</string>
++    <string name="ps5_update_state_downloading_pct">Downloading… {{percent}}%</string>
++    <string name="ps5_update_state_downloading">Downloading…</string>
++    <string name="ps5_update_state_starting">Checked. Starting the new version…</string>
++    <string name="ps5_update_state_restart">Nuvio closes now and opens again on the new version.</string>
++    <string name="ps5_update_state_done">Updated.</string>
++    <string name="ps5_update_installing">Updating Nuvio PS5</string>
++    <string name="ps5_update_hide">Hide</string>
++    <string name="ps5_update_failed">The update did not install: {{reason}}</string>
++    <string name="ps5_update_in_app">Nuvio can install it now: it downloads and checks the new version, then closes and opens again. Your sign-in and settings stay.</string>
++    <string name="ps5_native_audio_delay">Audio delay</string>
+ </resources>
 diff --git a/scripts/build.mjs b/scripts/build.mjs
 index be1471c..67b54e1 100644
 --- a/scripts/build.mjs
@@ -1832,19 +2121,31 @@ index 0000000..d82ec1a
 +};
 diff --git a/js/platform/ps5/ps5ConsoleInfo.js b/js/platform/ps5/ps5ConsoleInfo.js
 new file mode 100644
-index 0000000..50b9759
+index 0000000..657c7d0
 --- /dev/null
 +++ b/js/platform/ps5/ps5ConsoleInfo.js
-@@ -0,0 +1,53 @@
+@@ -0,0 +1,98 @@
 +import { getLatestAppUpdate } from "../../core/update/appUpdateService.js";
 +import { ps5ServiceRequest } from "./ps5Service.js";
++import { Ps5PluginService } from "./ps5PluginService.js";
 +
 +// What the settings screen shows about this console. The Nuvio PS5 release is
 +// the payload's version (the page, the app and the payload ship together), and
 +// updates come from the Nuvio-PS5 releases rather than the TV packages.
-+const PS5_LATEST_RELEASE_URL = "https://api.github.com/repos/theghostonline/Nuvio-PS5/releases/latest";
++const PS5_LATEST_RELEASE_URL = "https://theghostonline.dev/api/v1/repos/theghostonline/Nuvio-PS5/releases/latest";
 +// ps5-boot.js shifts Date.now() once the console is this far off.
 +const CLOCK_CORRECTED_MS = 30 * 1000;
++
++// The release feed sends no CORS headers for this page's origin, so the
++// payload fetches it (the same way plugins reach their providers).
++async function payloadFetch(url) {
++  const result = await Ps5PluginService.fetch({ url, method: "GET" }, { timeoutMs: 10000 });
++  return {
++    ok: Boolean(result?.ok),
++    status: Number(result?.status || 0),
++    json: async () => JSON.parse(result?.body || "null")
++  };
++}
 +
 +let version = "";
 +let versionPromise = null;
@@ -1876,7 +2177,40 @@ index 0000000..50b9759
 +    if (!current) {
 +      throw new Error("Nuvio PS5 version unavailable");
 +    }
-+    return getLatestAppUpdate({ currentVersion: current, releaseUrl: PS5_LATEST_RELEASE_URL });
++    return getLatestAppUpdate({ currentVersion: current, releaseUrl: PS5_LATEST_RELEASE_URL, fetchImpl: payloadFetch });
++  },
++
++  // Has the payload download, check and start the newer release; reports
++  // each step through onStatus({state, tag, done, total, error}) until Nuvio
++  // has to close for the new app ("restart"), or something fails.
++  async installUpdate(onStatus = () => {}) {
++    await ps5ServiceRequest("/api/update/install", { method: "POST", body: {}, timeoutMs: 8000 });
++    const started = Date.now();
++    let missed = 0;
++    for (;;) {
++      await new Promise((resolve) => setTimeout(resolve, 1000));
++      let status = null;
++      try {
++        // The new installer takes the port over halfway through; a few
++        // unanswered polls are expected.
++        status = await ps5ServiceRequest("/api/update/status", { timeoutMs: 3000 });
++        missed = 0;
++      } catch (_) {
++        if (++missed > 30) throw new Error("The service stopped answering");
++        continue;
++      }
++      onStatus(status);
++      if (["restart", "done", "current", "error"].includes(status?.state)) {
++        if (status.state === "error") throw new Error(status.error || "Update failed");
++        return status;
++      }
++      if (Date.now() - started > 15 * 60 * 1000) throw new Error("The update took too long");
++    }
++  },
++
++  // Closes Nuvio so the installer can replace it; it opens Nuvio again.
++  restartForUpdate() {
++    return ps5ServiceRequest("/api/player/control", { method: "POST", body: { cmd: "quit" }, timeoutMs: 3000 });
 +  },
 +
 +  // How far the console clock is from real time, or null before the payload
@@ -2084,10 +2418,10 @@ index 0000000..0fd9455
 +};
 diff --git a/js/platform/ps5/ps5Input.js b/js/platform/ps5/ps5Input.js
 new file mode 100644
-index 0000000..5b0f568
+index 0000000..4a889b1
 --- /dev/null
 +++ b/js/platform/ps5/ps5Input.js
-@@ -0,0 +1,442 @@
+@@ -0,0 +1,464 @@
 +import { Router } from "../../ui/navigation/routerState.js";
 +import { ps5Log } from "./ps5Service.js";
 +
@@ -2120,6 +2454,9 @@ index 0000000..5b0f568
 +// Settings > PlayStation 5 > Left stick cursor. Off keeps the D-pad in charge
 +// for good: the stick never wakes the cursor.
 +const STICK_CURSOR_KEY = "ps5StickCursor";
++// Settings > PlayStation 5 > Controller vibration: the native player's tick
++// on every press. On unless turned off.
++const VIBRATION_KEY = "ps5Vibration";
 +const DPAD_MODE_CLASS = "ps5-dpad-mode";
 +const HOVER_EVENTS = [
 +  "mouseover",
@@ -2222,10 +2559,17 @@ index 0000000..5b0f568
 +    if (active && dialog.contains(active) && active !== dialog) return active;
 +    return dialog.querySelector(".focused") || null;
 +  }
-+  if (active && active !== document.body && active.classList?.contains("focusable")) {
++  // Some screens mark their items with their own class instead of .focusable
++  // (the profile editor, Addons, catalog order): the focused one is still
++  // the active element and carries .focused.
++  if (
++    active &&
++    active !== document.body &&
++    (active.classList?.contains("focusable") || active.classList?.contains("focused"))
++  ) {
 +    return active;
 +  }
-+  return document.querySelector(".focusable.focused") || null;
++  return document.querySelector(".focusable.focused") || document.querySelector('.focused[class*="-focusable"]') || null;
 +}
 +
 +// The console raises its keyboard when a text field *gains* focus inside a
@@ -2520,6 +2864,18 @@ index 0000000..5b0f568
 +    return state.stickCursor;
 +  },
 +
++  isVibrationEnabled() {
++    return readStored(VIBRATION_KEY) !== "off";
++  },
++
++  setVibrationEnabled(enabled) {
++    try {
++      globalThis.localStorage?.setItem(VIBRATION_KEY, enabled ? "on" : "off");
++    } catch {
++      /* no storage: stays on */
++    }
++  },
++
 +  setStickCursorEnabled(enabled) {
 +    state.stickCursor = Boolean(enabled);
 +    try {
@@ -2532,12 +2888,16 @@ index 0000000..5b0f568
 +};
 diff --git a/js/platform/ps5/ps5NativePlayer.js b/js/platform/ps5/ps5NativePlayer.js
 new file mode 100644
-index 0000000..bdd96ee
+index 0000000..29969f5
 --- /dev/null
 +++ b/js/platform/ps5/ps5NativePlayer.js
-@@ -0,0 +1,77 @@
+@@ -0,0 +1,127 @@
 +import { Platform } from "../index.js";
 +import { ps5Log, ps5ServiceRequest } from "./ps5Service.js";
++
++// The player's audio delay belongs to this console's TV and sound system, so
++// it is kept here and sent with every playback.
++const AUDIO_DELAY_KEY = "ps5AudioDelayMs";
 +
 +// The Nuvio Player: the PS5 app's built-in native player (hardware HEVC/H.264
 +// up to 4K, HDR10/HLG output, Matroska, TrueHD/DTS-HD/E-AC-3 as multichannel
@@ -2549,6 +2909,25 @@ index 0000000..bdd96ee
 +// screen the viewer came from).
 +export const Ps5NativePlayer = {
 +  available: null,
++
++  audioDelayMs() {
++    try {
++      const ms = Number(globalThis.localStorage?.getItem(AUDIO_DELAY_KEY) || 0);
++      return Number.isFinite(ms) ? Math.max(-500, Math.min(500, Math.round(ms))) : 0;
++    } catch (_) {
++      return 0;
++    }
++  },
++
++  rememberAudioDelay(ms) {
++    const value = Number(ms);
++    if (!Number.isFinite(value)) return;
++    try {
++      globalThis.localStorage?.setItem(AUDIO_DELAY_KEY, String(Math.round(value)));
++    } catch (_) {
++      /* not remembered: 0 next time */
++    }
++  },
 +
 +  // True when the Nuvio app is polling for streams, i.e. this page is running
 +  // inside it rather than in the plain PS5 browser. Asked once per page.
@@ -2605,6 +2984,33 @@ index 0000000..bdd96ee
 +  }
 +};
 +
++// Writes one browser history entry per screen in `stack`, the first one over
++// the current entry, as the original navigation did, so Back walks through
++// them. The page reopened after playback starts with an empty history.
++export function mirrorPs5RouteHistory(router, stack) {
++  if (!stack.length || typeof window.history?.pushState !== "function") {
++    return false;
++  }
++  try {
++    stack.forEach((entry, index) => {
++      const state = {
++        route: entry.route,
++        params: entry.params || {},
++        previousRoute: index > 0 ? stack[index - 1].route : null
++      };
++      if (index === 0) {
++        window.history.replaceState(state, "");
++      } else {
++        window.history.pushState(state, "");
++      }
++    });
++    router.historyInitialized = true;
++    return true;
++  } catch (_) {
++    return false;
++  }
++}
++
 +// A JSON copy (plain data only), or null when the value cannot be copied.
 +export function plainCopy(value) {
 +  try {
@@ -2615,10 +3021,10 @@ index 0000000..bdd96ee
 +}
 diff --git a/js/platform/ps5/ps5PluginService.js b/js/platform/ps5/ps5PluginService.js
 new file mode 100644
-index 0000000..3540cd6
+index 0000000..32cbb9f
 --- /dev/null
 +++ b/js/platform/ps5/ps5PluginService.js
-@@ -0,0 +1,48 @@
+@@ -0,0 +1,61 @@
 +import { ps5ServiceRequest } from "./ps5Service.js";
 +
 +const PROBE_TIMEOUT_MS = 2500;
@@ -2667,6 +3073,19 @@ index 0000000..3540cd6
 +    });
 +  }
 +};
++
++// GET a JSON document through the payload. The PS5 page is served from the
++// console (127.0.0.1), so the browser drops answers from services that send
++// no CORS headers (IntroDB's skip segments, episode ratings). Null on any
++// failure, like the direct fetches it stands in for.
++export async function ps5FetchJson(url, timeoutMs = 8000) {
++  try {
++    const result = await Ps5PluginService.fetch({ url, method: "GET" }, { timeoutMs });
++    return result?.ok ? JSON.parse(result.body || "null") : null;
++  } catch (_) {
++    return null;
++  }
++}
 diff --git a/js/platform/ps5/ps5Remux.js b/js/platform/ps5/ps5Remux.js
 new file mode 100644
 index 0000000..bdc65dc
@@ -2803,17 +3222,141 @@ index 0000000..79dc703
 +    // Logging is best effort.
 +  }
 +}
+diff --git a/js/platform/ps5/ps5Update.js b/js/platform/ps5/ps5Update.js
+new file mode 100644
+index 0000000..8ecc080
+--- /dev/null
++++ b/js/platform/ps5/ps5Update.js
+@@ -0,0 +1,118 @@
++import { I18n } from "../../i18n/index.js";
++import { showAppUpdatePrompt } from "../../ui/components/appUpdatePrompt.js";
++import { NuvioDialog } from "../../ui/components/nuvioDialog.js";
++import { Ps5ConsoleInfo } from "./ps5ConsoleInfo.js";
++import { ps5Log } from "./ps5Service.js";
++
++// Updating Nuvio PS5 from inside Nuvio: the release prompt with Install now,
++// then a small dialog that follows the payload through download, check and
++// restart (see the service's update.c). Used by Settings > PlayStation 5 and
++// by the check a few seconds after launch.
++
++const LAUNCH_CHECK_DELAY_MS = 8000;
++const DISMISSED_KEY = "ps5UpdateDismissed";
++
++function t(key, fallback, params = {}) {
++  return I18n.t(key, params, { fallback });
++}
++
++function describe(status) {
++  switch (status?.state) {
++    case "checking":
++      return t("ps5_update_state_checking", "Finding the release…");
++    case "downloading": {
++      const total = Number(status.total || 0);
++      const done = Number(status.done || 0);
++      if (total > 0) {
++        return t("ps5_update_state_downloading_pct", "Downloading… {{percent}}%", {
++          percent: Math.min(100, Math.round((done / total) * 100))
++        });
++      }
++      return t("ps5_update_state_downloading", "Downloading…");
++    }
++    case "starting":
++      return t("ps5_update_state_starting", "Checked. Starting the new version…");
++    case "restart":
++      return t("ps5_update_state_restart", "Nuvio closes now and opens again on the new version.");
++    case "done":
++      return t("ps5_update_state_done", "Updated.");
++    case "current":
++      return t("update_latest_version", "You’re using the latest version.");
++    default:
++      return t("update_checking", "Checking for updates…");
++  }
++}
++
++export async function installPs5Update(update) {
++  const text = globalThis.document.createElement("div");
++  text.className = "app-update-progress";
++  text.textContent = describe({ state: "checking" });
++  let dialog = new NuvioDialog({
++    title: t("ps5_update_installing", "Updating Nuvio PS5"),
++    subtitle: /^[vV]/.test(update?.tag || "") ? update.tag : `v${update?.tag || ""}`,
++    widthVw: 40,
++    content: text,
++    buttons: [{ key: "hide", label: t("ps5_update_hide", "Hide"), onAction: () => dialog?.destroy() }],
++    onDismiss: () => {
++      dialog = null;
++    }
++  });
++  dialog.mount(globalThis.document.body);
++  try {
++    const final = await Ps5ConsoleInfo.installUpdate((status) => {
++      text.textContent = describe(status);
++    });
++    text.textContent = describe(final);
++    ps5Log("info", "update", { state: final.state, tag: final.tag });
++    if (final.state === "restart") {
++      // Long enough to read; the installer reopens Nuvio once it is in place.
++      await new Promise((resolve) => setTimeout(resolve, 2500));
++      await Ps5ConsoleInfo.restartForUpdate();
++    }
++  } catch (error) {
++    ps5Log("warn", "update failed", { message: String(error?.message || error) });
++    text.textContent = t("ps5_update_failed", "The update did not install: {{reason}}", {
++      reason: String(error?.message || error)
++    });
++  }
++}
++
++// The release prompt, offering to install it here.
++export function offerPs5Update(update, { onClose } = {}) {
++  return showAppUpdatePrompt(update, {
++    onClose,
++    subtitle: t(
++      "ps5_update_in_app",
++      "Nuvio can install it now: it downloads and checks the new version, then closes and opens again. Your sign-in and settings stay."
++    ),
++    onInstall: () => installPs5Update(update)
++  });
++}
++
++// A few seconds after launch: tell the viewer about a newer release once.
++export function checkPs5UpdateAfterLaunch() {
++  setTimeout(async () => {
++    try {
++      const update = await Ps5ConsoleInfo.checkForUpdate();
++      if (!update) return;
++      let dismissed = "";
++      try {
++        dismissed = globalThis.localStorage?.getItem(DISMISSED_KEY) || "";
++      } catch (_) {
++        /* no storage: ask every launch */
++      }
++      if (dismissed === update.tag || globalThis.document?.body?.classList?.contains("nuvio-modal-open")) return;
++      offerPs5Update(update, {
++        onClose: () => {
++          try {
++            globalThis.localStorage?.setItem(DISMISSED_KEY, update.tag);
++          } catch (_) {
++            /* asked again next launch */
++          }
++        }
++      });
++    } catch (_) {
++      // Offline or the site is down: Settings can still check by hand.
++    }
++  }, LAUNCH_CHECK_DELAY_MS);
++}
 diff --git a/js/ui/screens/settings/settingsScreenPs5Section.js b/js/ui/screens/settings/settingsScreenPs5Section.js
 new file mode 100644
-index 0000000..cf8e9bb
+index 0000000..d948313
 --- /dev/null
 +++ b/js/ui/screens/settings/settingsScreenPs5Section.js
-@@ -0,0 +1,214 @@
+@@ -0,0 +1,217 @@
 +/* eslint-disable no-unused-vars */
 +import * as internals from "./settingsScreenContext.js";
 +import { Ps5Input } from "../../../platform/ps5/ps5Input.js";
 +import { Ps5ConsoleInfo } from "../../../platform/ps5/ps5ConsoleInfo.js";
-+import { showAppUpdatePrompt } from "../../components/appUpdatePrompt.js";
++import { offerPs5Update } from "../../../platform/ps5/ps5Update.js";
 +
 +// Settings > PlayStation 5: what is different about Nuvio on the console. The
 +// player rows state what the native player does on its own, so nobody hunts
@@ -2834,7 +3377,7 @@ index 0000000..cf8e9bb
 +    ["ps5_guide_l1r1", "L1 / R1", "ps5_guide_player_l1r1_does", "Back / forward 10 seconds"],
 +    ["ps5_guide_l2r2", "L2 / R2", "ps5_guide_player_l2r2_does", "Back / forward 1 minute"],
 +    ["ps5_guide_triangle", "Triangle", "ps5_guide_player_triangle_does", "Subtitles"],
-+    ["ps5_guide_square", "Square", "ps5_guide_player_square_does", "Audio"],
++    ["ps5_guide_square", "Square", "ps5_guide_player_square_does", "Audio tracks and audio delay"],
 +    ["ps5_guide_options", "OPTIONS", "ps5_guide_player_options_does", "Show or hide the controls"],
 +    ["ps5_guide_circle", "Circle", "ps5_guide_player_circle_does", "Hide the controls, then stop"]
 +  ] }
@@ -2872,13 +3415,7 @@ index 0000000..cf8e9bb
 +          ? t("ps5_update_available", {}, `Nuvio PS5 ${update.tag} is available`)
 +          : t("update_latest_version", {}, "You’re using the latest version.");
 +        if (update) {
-+          showAppUpdatePrompt(update, {
-+            subtitle: t(
-+              "ps5_update_how",
-+              {},
-+              "Send the new nuvio-ps5.elf to your console, or replace the copy your autoloader loads. Nuvio updates the next time it is closed."
-+            )
-+          });
++          offerPs5Update(update);
 +        }
 +      } catch (_) {
 +        this.ps5UpdateStatus = t("update_error_check_failed", {}, "Update check failed");
@@ -2915,6 +3452,9 @@ index 0000000..cf8e9bb
 +      const noop = () => {};
 +      this.actionMap.set("ps5:stickCursor", () => {
 +        Ps5Input.setStickCursorEnabled(!Ps5Input.isStickCursorEnabled());
++      });
++      this.actionMap.set("ps5:vibration", () => {
++        Ps5Input.setVibrationEnabled(!Ps5Input.isVibrationEnabled());
 +      });
 +      this.actionMap.set("ps5:controllerGuide", () => this.openPs5ControllerGuide());
 +      this.actionMap.set("ps5:hdr", noop);
@@ -2961,6 +3501,12 @@ index 0000000..cf8e9bb
 +                "Move a cursor with the left stick. Turn it off to use only the D-pad, so a knocked stick never picks the wrong item."
 +              ),
 +              checked: Ps5Input.isStickCursorEnabled()
++            })}
++            ${this.renderToggleRow({
++              focusKey: "ps5:vibration",
++              title: t("ps5_vibration", {}, "Controller vibration"),
++              subtitle: t("ps5_vibration_sub", {}, "A light tick on each button press in the player."),
++              checked: Ps5Input.isVibrationEnabled()
 +            })}
 +            ${this.renderActionRow({
 +              focusKey: "ps5:controllerGuide",

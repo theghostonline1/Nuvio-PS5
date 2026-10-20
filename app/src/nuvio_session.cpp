@@ -246,6 +246,8 @@ bool nuvio_request_parse(const char *json, NuvioRequest &r)
         pr.show_clock = bool_of(p, "clock", true);
         pr.clock_24h = bool_of(p, "clock24h", true);
         pr.skip_intro = bool_of(p, "skipIntro", true);
+        pr.vibration = bool_of(p, "vibration", true);
+        pr.audio_delay_ms = (int)num_of(p, "audioDelayMs", 0);
         pr.still_watching_episodes = (int)num_of(p, "stillWatchingEpisodes", 3);
         if (cJSON_IsNumber(cJSON_GetObjectItemCaseSensitive(p, "tzOffsetMinutes"))) {
             pr.has_tz = true;
@@ -297,6 +299,7 @@ std::string nuvio_result_json(const NuvioRequest &req, const NuvioResult &res)
     cJSON_AddStringToObject(tracks, "subtitleLanguage", res.subtitle_lang.c_str());
     cJSON_AddItemToObject(tracks, "subtitlesOn", cJSON_CreateBool(res.subtitles_on));
     cJSON_AddNumberToObject(tracks, "subtitleDelayMs", res.subtitle_delay_ms);
+    cJSON_AddNumberToObject(tracks, "audioDelayMs", res.audio_delay_ms);
     cJSON_AddItemToObject(o, "tracks", tracks);
     char *s = cJSON_PrintUnformatted(o);
     std::string out = s ? s : "{}";

@@ -631,6 +631,10 @@ void apply(Session &s, const OsdCommand &c)
         break;
     case OsdCmd::SubtitleStyle:
         break;
+    case OsdCmd::AudioDelay:
+        evo_pb_set_audio_delay_ms((int)c.value);
+        evo_bt("nuvio: audio delay %d ms", evo_pb_audio_delay_ms());
+        break;
     case OsdCmd::SetViewMode:
         s_pb->setViewMode((evo::ViewMode)c.index);
         break;
@@ -664,6 +668,21 @@ extern "C" void nuvio_player_init(int user_id)
     if (nuvio_subs_init() != 0)
         evo_bt("nuvio: libass failed");
     evo_bt("nuvio: player ready (%dx%d)", evo::DisplayWidth, evo::DisplayHeight);
+}
+
+/* A light controller tick on every D-pad move and a firmer one on Cross, as
+ * the LZ4 Compression app and Overdrive do; held-direction repeats tick
+ * softer. Settings > PlayStation 5 > Controller vibration turns it off. */
+static void press_tick(const nuvio_input_state &in)
+{
+    const uint32_t other = NUVIO_BTN_CIRCLE | NUVIO_BTN_TRIANGLE | NUVIO_BTN_SQUARE | NUVIO_BTN_OPTIONS |
+                           NUVIO_BTN_L1 | NUVIO_BTN_R1 | NUVIO_BTN_L2 | NUVIO_BTN_R2 | NUVIO_BTN_TOUCHPAD;
+    if (in.pressed & NUVIO_BTN_CROSS)
+        nuvio_input_rumble(0.40f, 36);
+    else if (in.pressed & NUVIO_BTN_DPAD)
+        (in.repeats & NUVIO_BTN_DPAD) ? nuvio_input_rumble(0.15f, 16) : nuvio_input_rumble(0.22f, 24);
+    else if (in.pressed & other)
+        nuvio_input_rumble(0.22f, 24);
 }
 
 /*
@@ -727,6 +746,9 @@ extern "C" void nuvio_player_run(const char *json)
     nuvio_subs_close();
     nuvio_subs_set_style(&s.req.prefs.style);
     nuvio_subs_set_delay_ms(0);
+    /* The audio delay belongs to the TV / sound system, not the stream: the
+     * page keeps the last one set and sends it with every request. */
+    evo_pb_set_audio_delay_ms(s.req.prefs.audio_delay_ms);
     for (const NuvioSubtitleRef &r : s.req.subtitles)
         nuvio_subs_add_external(r.url.c_str(), r.lang.c_str(), r.label.c_str(), r.headers.c_str());
     if (!s.req.subtitle_requests.empty()) {
@@ -804,6 +826,8 @@ extern "C" void nuvio_player_run(const char *json)
         /* Input. */
         nuvio_input_state in;
         nuvio_input_poll(&in);
+        if (s.req.prefs.vibration)
+            press_tick(in);
         if (nuvio_control_take_stop() || nuvio_control_quit_requested()) {
             if (s.job.running && !s.opened) {
                 s.cancel = true;
@@ -827,6 +851,7 @@ extern "C" void nuvio_player_run(const char *json)
             int vq = 0, aq = 0, ab = 0;
             evo_pb_queue_depth(&vq, &aq, &ab);
             s.st.buffered = s.st.position + evo_demux_buffered_s();
+            s.st.audio_delay_ms = evo_pb_audio_delay_ms();
             if (!s.started) {
                 s.st.open_progress = evo_demux_prebuffer_progress();
                 s.st.open_stage = s.req.str("buffering", "Buffering\xE2\x80\xA6");
@@ -1006,6 +1031,7 @@ extern "C" void nuvio_player_run(const char *json)
             s.res.subtitle_lang = t.lang;
         s.res.subtitle_delay_ms = nuvio_subs_delay_ms();
     }
+    s.res.audio_delay_ms = evo_pb_audio_delay_ms();
     evo_bt("nuvio: %s at %.1f / %.1f s%s%s%s%s", s.res.state.c_str(), s.res.position, s.res.duration,
            s.res.action.empty() ? "" : " -> ", s.res.action.c_str(), s.res.error.empty() ? "" : " - ",
            s.res.error.c_str());

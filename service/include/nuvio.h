@@ -9,7 +9,7 @@
 #include <stdint.h>
 
 /* Service version; bump with every payload release. */
-#define NUVIO_PS5_VERSION "1.8.0"
+#define NUVIO_PS5_VERSION "1.9.0"
 
 /* Must match PS5_SERVICE_PORT in the web app (js/platform/ps5/ps5Service.js)
  * and the deeplink in assets/param.json. Never change it: the browser keys
@@ -107,6 +107,14 @@ uint8_t *nuvio_stream_init(const char *id, size_t *len);
 uint8_t *nuvio_stream_segment(const char *id, int index, size_t *len);
 void nuvio_stream_close(const char *id);
 /* Present = LAN clients may open streams too (for testing from a PC). */
+/* In-app updates (update.c). The relaunch file holds the tag being
+ * installed: the new installer opens Nuvio again after replacing it. */
+#define NUVIO_UPDATE_RELAUNCH NUVIO_DATA_DIR "/update/relaunch"
+char *nuvio_update_status(void);
+char *nuvio_update_install(void);
+void nuvio_update_mark(const char *state, const char *tag);
+int nuvio_pldmgr_load(const char *path);
+
 #define NUVIO_LAN_DEBUG_FLAG NUVIO_DATA_DIR "/lan-debug"
 
 char *nuvio_speed_test(const char *url, long buffer_bytes);

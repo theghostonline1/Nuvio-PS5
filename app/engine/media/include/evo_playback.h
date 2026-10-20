@@ -45,6 +45,9 @@ double evo_pb_video_clock_s(void);    /* raw video presentation clock (s)    */
 double evo_pb_video_fps(void);        /* 0 until a stream is open            */
 void   evo_pb_queue_depth(int *vpkts, int *apkts, int *ablocks);  /* debug overlay */
 int    evo_pb_active_backend(void);   /* evo_vdec_backend of the live decoder */
+/* Audio delay, + = sound later (-500..500 ms). Takes effect on the next frame. */
+void   evo_pb_set_audio_delay_ms(int ms);
+int    evo_pb_audio_delay_ms(void);
 
 /* The audio-preferred media clock (kept under its historical name — many call
  * sites). evo_pb_position_s() is the façade alias. */

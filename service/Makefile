@@ -40,7 +40,7 @@ LIBS    := -L$(HB)/lib -lmicrohttpd -lcurl -lpsl \
            -lSceSystemService -lSceUserService -lSceAppInstUtil
 
 SRCS := src/main.c src/clock.c src/http.c src/plugin_fetch.c src/tile.c src/www.c \
-        src/fsutil.c src/log.c src/notify.c src/launch.c src/app_install.c src/player_api.c src/debug.c src/stream.c \
+        src/fsutil.c src/log.c src/notify.c src/launch.c src/app_install.c src/player_api.c src/debug.c src/stream.c src/update.c \
         src/hbldr/hbldr.c src/hbldr/elfldr.c src/hbldr/pt.c
 
 GENERATED := build/www.tar.gz build/www.id build/icon0.png build/pic0.png build/nuvio-shell.elf

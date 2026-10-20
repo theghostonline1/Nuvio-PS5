@@ -84,6 +84,7 @@ volatile int audio_queue_count = 0;
 volatile long long audio_samples_played = 0;
 volatile long long audio_samples_decoded = 0;
 volatile double audio_clock_seconds = 0.0;
+volatile double evo_audio_delay_seconds = 0.0;
 volatile double audio_pts_seconds = 0.0;
 double first_audio_pts_seconds = -1.0;
 /* Set by the resume path (PlaybackController::open): that seek lands on the
@@ -230,7 +231,7 @@ void *audio_output_thread(void *arg) {
                 video_stuck_iters = 0;
             }
             if (video_rel >= EVO_AV_SYNC_SETTLE_SEC &&
-                audio_clock_seconds > video_rel + 0.50 &&
+                audio_clock_seconds + evo_audio_delay_seconds > video_rel + 0.50 &&
                 video_stuck_iters < 125) {
                 video_stuck_iters++;
                 usleep(2000);

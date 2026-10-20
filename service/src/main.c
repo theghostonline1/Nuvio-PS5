@@ -26,6 +26,7 @@
 #include <sys/stat.h>
 #include <sys/syscall.h>
 #include <sys/sysctl.h>
+#include <time.h>
 #include <unistd.h>
 
 #include "hbldr/hbldr.h"
@@ -83,26 +84,65 @@ static void replace_previous_instance(void) {
  * (app/src/nuvio_service.c asks for exactly this path).
  */
 #define PLDMGR_DIR "/data/pldmgr"
-#define PLDMGR_SERVICE_DIR PLDMGR_DIR "/payloads/nuvio"
+/* Payload Manager 0.6 keeps uploads in payloads/local/<name>/ and loads from
+ * there; older versions use payloads/<name>/. */
+#define PLDMGR_LOCAL_DIR PLDMGR_DIR "/payloads/local"
+#define PLDMGR_SERVICE_DIR_06 PLDMGR_LOCAL_DIR "/nuvio"
+#define PLDMGR_SERVICE_DIR_OLD PLDMGR_DIR "/payloads/nuvio"
 #define APP_SERVICE_ELF NUVIO_APP_DIR "/nuvio-service.elf"
 
 static void share_service_with_pldmgr(void) {
   struct stat pm, src, dst;
   uint8_t *elf;
   size_t size = 0;
+  const char *dir;
+  char path[256];
 
   if (stat(PLDMGR_DIR, &pm) != 0 || stat(APP_SERVICE_ELF, &src) != 0)
     return;
-  if (stat(PLDMGR_SERVICE_DIR "/nuvio-service.elf", &dst) == 0 && dst.st_size == src.st_size &&
-      dst.st_mtime >= src.st_mtime)
+  dir = stat(PLDMGR_LOCAL_DIR, &pm) == 0 ? PLDMGR_SERVICE_DIR_06 : PLDMGR_SERVICE_DIR_OLD;
+  snprintf(path, sizeof path, "%s/nuvio-service.elf", dir);
+  if (stat(path, &dst) == 0 && dst.st_size == src.st_size && dst.st_mtime >= src.st_mtime)
     return;
   if (!(elf = fs_readfile(APP_SERVICE_ELF, &size)))
     return;
-  if (nuvio_mkdir_p(PLDMGR_SERVICE_DIR, 0755) == 0 &&
-      nuvio_write_file(PLDMGR_SERVICE_DIR "/nuvio-service.elf", elf, size, 0755) == 0)
-    nuvio_log("service: copied for Payload Manager to %s", PLDMGR_SERVICE_DIR);
+  if (nuvio_mkdir_p(dir, 0755) == 0 && nuvio_write_file(path, elf, size, 0755) == 0)
+    nuvio_log("service: copied for Payload Manager to %s", dir);
   free(elf);
 }
+
+#if NUVIO_EMBED_APP
+/* The tag of an in-app update this installer is finishing (update.c), or
+ * empty. A file older than an hour belongs to an update that never got here. */
+static void relaunch_tag(char *tag, size_t cap) {
+  struct stat st;
+  size_t size = 0;
+  uint8_t *raw;
+
+  tag[0] = 0;
+  if (stat(NUVIO_UPDATE_RELAUNCH, &st) != 0)
+    return;
+  if (time(NULL) - st.st_mtime > 3600) {
+    unlink(NUVIO_UPDATE_RELAUNCH);
+    return;
+  }
+  if ((raw = fs_readfile(NUVIO_UPDATE_RELAUNCH, &size))) {
+    snprintf(tag, cap, "%.*s", (int)(size < cap - 1 ? size : cap - 1), (const char *)raw);
+    free(raw);
+  }
+}
+
+/* Opens Nuvio again once its update is in place. */
+static void finish_in_app_update(const char *tag, int reopen) {
+  int status = 0;
+  unlink(NUVIO_UPDATE_RELAUNCH);
+  nuvio_update_mark("done", tag);
+  if (reopen) {
+    sleep(2);   /* let ShadowMountPlus see the new folder */
+    free(nuvio_debug_launch_app(&status));
+  }
+}
+#endif
 
 int main(void) {
   const char *www_dir;
@@ -133,12 +173,20 @@ int main(void) {
   }
 
 #if NUVIO_EMBED_APP
+  char update_tag[64];
+  relaunch_tag(update_tag, sizeof update_tag);
   /* The native app is what the home screen shows; ShadowMountPlus registers it.
    * 1 = deferred because an app is running; retried in the loop below. */
   app_rc = nuvio_app_install_if_needed();
+  if (update_tag[0]) {
+    if (app_rc > 0)
+      nuvio_update_mark("restart", update_tag);   /* the page closes Nuvio now */
+    else
+      finish_in_app_update(update_tag, 0);        /* same app build: nothing to reopen */
+  }
   if (app_rc < 0)
     nuvio_notify("Nuvio: could not install the app to %s", NUVIO_APP_DIR);
-  else if (app_rc > 0)
+  else if (app_rc > 0 && !update_tag[0])
     nuvio_notify("Nuvio %s: close the running game or app\nto finish updating Nuvio",
                  NUVIO_PS5_VERSION);
   nuvio_tile_uninstall();
@@ -150,7 +198,8 @@ int main(void) {
   }
 
   share_service_with_pldmgr();
-  nuvio_notify("Nuvio %s ready\nOpen Nuvio from the home screen", NUVIO_PS5_VERSION);
+  if (!update_tag[0])
+    nuvio_notify("Nuvio %s ready\nOpen Nuvio from the home screen", NUVIO_PS5_VERSION);
 #else
   /* Started by the app itself: it is already on screen, so no notification. */
   (void)app_rc;
@@ -163,9 +212,16 @@ int main(void) {
     if (tick % 5 == 4)
       nuvio_http_watchdog();
 #if NUVIO_EMBED_APP
-    if (app_rc > 0 && tick % 10 == 9 && (app_rc = nuvio_app_install_if_needed()) == 0) {
+    /* During an in-app update Nuvio is closing to be replaced: check every
+     * second, so it reopens quickly. */
+    if (app_rc > 0 && (update_tag[0] || tick % 10 == 9) && (app_rc = nuvio_app_install_if_needed()) == 0) {
       share_service_with_pldmgr();
-      nuvio_notify("Nuvio %s installed\nOpen Nuvio from the home screen", NUVIO_PS5_VERSION);
+      if (update_tag[0]) {
+        finish_in_app_update(update_tag, 1);
+        update_tag[0] = 0;
+      } else {
+        nuvio_notify("Nuvio %s installed\nOpen Nuvio from the home screen", NUVIO_PS5_VERSION);
+      }
     }
 #endif
   }

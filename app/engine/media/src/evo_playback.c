@@ -72,6 +72,8 @@ pp_aspect_mode prospero_view_mode_to_aspect(void);
  * ------------------------------------------------------------------------ */
 double first_video_pts_seconds = -1.0;
 double video_clock_seconds = 0.0;
+/* Set when the audio delay changes; the video thread re-bases the presenter. */
+static volatile int s_audio_delay_rebase;
 double video_fps = 60.0;
 int    video_decode_ready = 0;
 int    video_decode_done = 0;
@@ -391,7 +393,7 @@ int decode_next_video_frame(void)
                 video_rel = video_clock_seconds - first_video_pts_seconds;
             if (video_rel < 0.0)
                 video_rel = 0.0;
-            audio_rel = audio_clock_seconds;
+            audio_rel = audio_clock_seconds + evo_audio_delay_seconds;
             behind = audio_rel - video_rel; /* >0 => video late; <0 => video early */
 
             if (seek_discarding) {
@@ -420,7 +422,7 @@ int decode_next_video_frame(void)
                     if (sleep_us < 500)
                         sleep_us = 500;
                     usleep(sleep_us);
-                    audio_rel = audio_clock_seconds;
+                    audio_rel = audio_clock_seconds + evo_audio_delay_seconds;
                     behind = audio_rel - video_rel;
                     wait_iters++;
                     if (audio_rel <= audio_at_wait + 0.0005)
@@ -475,6 +477,14 @@ int decode_next_video_frame(void)
                     (double)ts.tv_sec + (double)ts.tv_nsec / 1e9;
             }
 
+
+            /* A new audio delay moves when frames come out of the pacing
+             * above; the presenter's own wall clock must start again from
+             * them, or it would hold them back to the old timing. */
+            if (s_audio_delay_rebase && g_pp_pb.active) {
+                s_audio_delay_rebase = 0;
+                pp_clock_reset(&g_pp_pb.clock);
+            }
 
             /* jobs 3+4 — present. Always show something (skip = frozen). */
             if (recv_ret == 1 && g_pp_pb.active)
@@ -607,6 +617,16 @@ int evo_pb_is_active(void)          { return video_decode_ready; }
 int evo_pb_is_paused(void)          { return player_paused; }
 int evo_pb_is_eof(void)            { return video_decode_done; }
 double evo_pb_position_s(void)      { return prospero_media_clock_seconds(); }
+
+void evo_pb_set_audio_delay_ms(int ms)
+{
+    if (ms < -500) ms = -500;
+    if (ms > 500) ms = 500;
+    evo_audio_delay_seconds = ms / 1000.0;
+    s_audio_delay_rebase = 1;
+}
+
+int evo_pb_audio_delay_ms(void)     { return (int)(evo_audio_delay_seconds * 1000.0 + (evo_audio_delay_seconds < 0 ? -0.5 : 0.5)); }
 double evo_pb_duration_s(void)      { return media_duration_sec; }
 double evo_pb_audio_clock_s(void)   { return (double)audio_clock_seconds; }
 double evo_pb_video_clock_s(void)   { return video_clock_seconds; }
