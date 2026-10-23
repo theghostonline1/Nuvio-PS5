@@ -132,6 +132,12 @@ old one will put the old app back on every boot.
   with your firmware, the addon, and the file name or format (MKV/MP4, codec,
   HDR).
 
+## Other firmware and game versions
+
+Nothing in Nuvio depends on the firmware, but it's only been tested on 13.60.
+If you're on something else, pick the Tester role and your firmware in Channels & Roles on [Discord](https://discord.gg/PU9Er858Qp), then post in #nuvio-ps5-testing with your firmware, your loader setup, the
+Nuvio version and what happened.
+
 ## Building
 
 You need the PS5 Payload SDK with its homebrew sysroot (FFmpeg 7.1.1 built with
