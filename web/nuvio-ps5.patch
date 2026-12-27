@@ -2134,25 +2134,41 @@ index 0000000..d82ec1a
 +};
 diff --git a/js/platform/ps5/ps5ConsoleInfo.js b/js/platform/ps5/ps5ConsoleInfo.js
 new file mode 100644
-index 0000000..657c7d0
+index 0000000..7a2a58d
 --- /dev/null
 +++ b/js/platform/ps5/ps5ConsoleInfo.js
-@@ -0,0 +1,98 @@
-+import { getLatestAppUpdate } from "../../core/update/appUpdateService.js";
+@@ -0,0 +1,114 @@
++import { getLatestAppUpdate, isRemoteAppVersionNewer } from "../../core/update/appUpdateService.js";
 +import { ps5ServiceRequest } from "./ps5Service.js";
 +import { Ps5PluginService } from "./ps5PluginService.js";
 +
 +// What the settings screen shows about this console. The Nuvio PS5 release is
 +// the payload's version (the page, the app and the payload ship together), and
 +// updates come from the Nuvio-PS5 releases rather than the TV packages.
-+const PS5_LATEST_RELEASE_URL = "https://theghostonline.dev/api/v1/repos/theghostonline/Nuvio-PS5/releases/latest";
++const PS5_RELEASES = "https://github.com/theghostonline1/Nuvio-PS5/releases";
++const PS5_LATEST_RELEASE_URL = "https://api.github.com/repos/theghostonline1/Nuvio-PS5/releases/latest";
 +// ps5-boot.js shifts Date.now() once the console is this far off.
 +const CLOCK_CORRECTED_MS = 30 * 1000;
 +
-+// The release feed sends no CORS headers for this page's origin, so the
-+// payload fetches it (the same way plugins reach their providers).
++// The newest release GitHub's feed page names.
++function releaseFromFeed(xml) {
++  const tags = [...String(xml || "").matchAll(/\/releases\/tag\/(v\d[\w.-]*)"/g)].map((match) => match[1]);
++  const tag = tags.reduce((best, item) => (!best || isRemoteAppVersionNewer(item, best) ? item : best), "");
++  return tag ? { tag_name: tag, name: tag, html_url: `${PS5_RELEASES}/tag/${tag}` } : null;
++}
++
++// The payload fetches the release (the same way plugins reach their providers).
++// GitHub's API answers 60 calls an hour for one address, which a shared line can
++// use up (403 or 429); its feed page has no such limit.
 +async function payloadFetch(url) {
 +  const result = await Ps5PluginService.fetch({ url, method: "GET" }, { timeoutMs: 10000 });
++  if (result?.status === 403 || result?.status === 429) {
++    const feed = await Ps5PluginService.fetch({ url: `${PS5_RELEASES}.atom`, method: "GET" }, { timeoutMs: 10000 });
++    const release = feed?.ok ? releaseFromFeed(feed.body) : null;
++    if (release) {
++      return { ok: true, status: 200, json: async () => release };
++    }
++  }
 +  return {
 +    ok: Boolean(result?.ok),
 +    status: Number(result?.status || 0),

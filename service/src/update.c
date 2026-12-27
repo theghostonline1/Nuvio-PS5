@@ -7,7 +7,7 @@
  * Updating from inside Nuvio (Settings > PlayStation 5 > Nuvio PS5).
  *
  * The page asks for the install; this service reads the latest release from
- * theghostonline.dev, downloads its nuvio-ps5.elf, checks it against the
+ * GitHub, downloads its nuvio-ps5.elf, checks it against the
  * release's SHA256SUMS and starts it the way the app starts this service: the
  * jailbreak's ELF loader on port 9021, else Payload Manager. The new
  * installer stops this process and takes over the port. It cannot replace the
@@ -34,7 +34,8 @@
 
 #include "nuvio.h"
 
-#define RELEASE_API "https://theghostonline.dev/api/v1/repos/theghostonline/Nuvio-PS5/releases/latest"
+#define RELEASES "https://github.com/theghostonline1/Nuvio-PS5/releases"
+#define RELEASE_API "https://api.github.com/repos/theghostonline1/Nuvio-PS5/releases/latest"
 #define UPDATE_DIR NUVIO_DATA_DIR "/update"
 #define UPDATE_ELF UPDATE_DIR "/nuvio-ps5.elf"
 #define UPDATE_STATUS UPDATE_DIR "/status.json"
@@ -126,7 +127,7 @@ static int on_progress(void *user, curl_off_t total, curl_off_t now, curl_off_t 
   return 0;
 }
 
-/* GET url into s (memory, or s->file). 0 on a 2xx answer. */
+/* GET url into s (memory, or s->file). 0 on a 2xx answer, else the HTTP status or -1. */
 static int http_get(const char *url, sink_t *s, long timeout_s) {
   CURL *c = curl_easy_init();
   long status = 0;
@@ -153,7 +154,7 @@ static int http_get(const char *url, sink_t *s, long timeout_s) {
     nuvio_log("update: GET %s failed: %s", url, curl_easy_strerror(rc));
     return -1;
   }
-  return status >= 200 && status < 300 ? 0 : -1;
+  return status >= 200 && status < 300 ? 0 : status > 0 ? (int)status : -1;
 }
 
 static int sha256_file(const char *path, char hex[65]) {
@@ -310,6 +311,42 @@ static void release_api(char *url, size_t cap) {
   nuvio_log("update: test feed %s", url);
 }
 
+/* GitHub's API answers 60 calls an hour for one address, which a shared line can
+ * use up (403 or 429). Its feed page has no such limit: the newest version it
+ * names, with the files every release has. */
+static json_t *release_from_feed(void) {
+  static const char mark[] = "/releases/tag/";
+  sink_t feed = {0};
+  char best[64] = {0};
+  json_t *release, *assets;
+
+  if (http_get(RELEASES ".atom", &feed, 30) == 0 && feed.data) {
+    for (const char *p = feed.data; (p = strstr(p, mark)) != NULL;) {
+      char tag[64] = {0};
+      p += sizeof mark - 1;
+      snprintf(tag, sizeof tag, "%.*s", (int)strcspn(p, "\"'<&?# "), p);
+      if (version_number(tag) > version_number(best))
+        snprintf(best, sizeof best, "%s", tag);
+    }
+  }
+  free(feed.data);
+  if (!best[0])
+    return NULL;
+  release = json_object();
+  assets = json_array();
+  json_object_set_new(release, "tag_name", json_string(best));
+  for (int i = 0; i < 2; i++) {
+    const char *name = i ? "SHA256SUMS" : ELF_NAME;
+    json_t *asset = json_object();
+    json_object_set_new(asset, "name", json_string(name));
+    json_object_set_new(asset, "browser_download_url",
+                        json_sprintf(RELEASES "/download/%s/%s", best, name));
+    json_array_append_new(assets, asset);
+  }
+  json_object_set_new(release, "assets", assets);
+  return release;
+}
+
 static void *update_thread(void *arg) {
   sink_t meta = {0}, sums = {0}, elf = {0};
   json_t *release = NULL;
@@ -320,8 +357,13 @@ static void *update_thread(void *arg) {
   char api[512];
   release_api(api, sizeof api);
   set_status("checking", NULL, 0, 0, NULL);
-  if (http_get(api, &meta, 30) != 0 || !(release = json_loads(meta.data ? meta.data : "", 0, NULL))) {
-    set_status("error", NULL, 0, 0, "Could not reach theghostonline.dev");
+  const int answer = http_get(api, &meta, 30);
+  if (answer == 0)
+    release = json_loads(meta.data ? meta.data : "", 0, NULL);
+  else if (answer == 403 || answer == 429)
+    release = release_from_feed();
+  if (!release) {
+    set_status("error", NULL, 0, 0, "Could not reach GitHub");
     goto out;
   }
   snprintf(tag, sizeof tag, "%s", json_string_value(json_object_get(release, "tag_name")) ?: "");

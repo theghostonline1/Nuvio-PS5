@@ -49,7 +49,7 @@ you were, with your progress saved.
   seeking in them takes about two seconds.
 - The PS5 browser on its own, without the app, falls back to its own player.
 
-**Not here yet.** Already working in [PS5VR](https://theghostonline.dev/theghostonline/PS5VR),
+**Not here yet.** Already working in [PS5VR](https://github.com/theghostonline1/PS5VR),
 coming here later: 8K decoding, frame generation, FSR upscaling, HDR in float buffers, ambisonics,
 automatic audio delay correction, local files and USB drives, DLNA / UPnP
 servers (Plex, Jellyfin, Emby), RSS feeds, spatial video and 3D Blu-ray.
@@ -79,7 +79,7 @@ with a working ELF loader should do.
 
 ## Install
 
-1. Download `nuvio-ps5.elf` from the [latest release](https://theghostonline.dev/theghostonline/Nuvio-PS5/releases/latest).
+1. Download `nuvio-ps5.elf` from the [latest release](https://github.com/theghostonline1/Nuvio-PS5/releases/latest).
 2. Send it to your ELF loader (port 9021) once. It installs the Nuvio app and
    shows "Nuvio ready".
 3. Open Nuvio from the home screen and sign in as usual.
@@ -128,7 +128,7 @@ old one will put the old app back on every boot.
   PS5's date and time are way off it can't make secure connections, so fix
   them under Settings > System > Date and Time. It can also just be Nuvio's
   sign-in service having a moment.
-- **A stream fails or the app closes.** [Open an issue](https://theghostonline.dev/theghostonline/Nuvio-PS5/issues)
+- **A stream fails or the app closes.** [Open an issue](https://github.com/theghostonline1/Nuvio-PS5/issues)
   with your firmware, the addon, and the file name or format (MKV/MP4, codec,
   HDR).
 
@@ -170,7 +170,7 @@ You get `service/nuvio-ps5.elf` (installer and service),
 
 Donations go to this port, not to the Nuvio team. If it's how you watch on your PS5 now, you can buy me a coffee.
 
-<a href="https://buymeacoffee.com/theghostonline"><img src="https://cdn.buymeacoffee.com/buttons/v2/default-violet.png" alt="Buy Me a Coffee" height="50"></a> <a href="https://ko-fi.com/theghostonline"><img src="https://theghostonline.dev/assets/img/kofi-button.png" alt="Support on Ko-fi" height="50"></a>
+<a href="https://buymeacoffee.com/theghostonline"><img src="https://cdn.buymeacoffee.com/buttons/v2/default-violet.png" alt="Buy Me a Coffee" height="50"></a> <a href="https://ko-fi.com/theghostonline"><img src="https://raw.githubusercontent.com/theghostonline1/.github/main/assets/kofi-button.png" alt="Support on Ko-fi" height="50"></a>
 
 Can't donate? A star or a bug report with the source type, codec and HDR format helps too.
 Every release gets posted on Discord, and it's the quickest place to get help: [#nuvio-ps5](https://discord.gg/8ZDqsS6tkA).
